@@ -3131,17 +3131,16 @@ class Tournaments(commands.Cog):
             return
 
         lines = [
-            f"# {rating.rating}"
-            + (" *(provisional)*" if rating.provisional else ""),
-            f"Average player: **{skill.CENTER}** · "
-            f"+{skill.SPREAD} is one step above the field.",
-            f"Based on **{rating.scores}** scores.",
+            f"# {rating.tier}",
+            f"Rating **{rating.rating}** · average player "
+            f"**{skill.CENTER}** · based on **{rating.scores}** scores.",
         ]
 
         if rating.provisional:
             lines.append(
-                f"Fewer than {skill.PROVISIONAL_BELOW} scores: the "
-                "rating stays near the average until there is more data."
+                f"Unranked until **{skill.PROVISIONAL_BELOW}** scores: "
+                "the rating stays near the average until there is "
+                "more data."
             )
 
         mods = sorted(

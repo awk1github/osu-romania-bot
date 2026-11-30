@@ -51,6 +51,32 @@ SPREAD = 200
 
 ITERATIONS = 40
 
+# Tiers by rating: fixed steps of half a standard deviation from the
+# average, so a tier means the same thing as more tournaments arrive
+# (roughly: Bronze is the lower third, Gold the middle, Master the top
+# 7% and Grandmaster the top 2%). Provisional ratings are Unranked.
+TIERS = [
+    (1400, "Grandmaster"),
+    (1300, "Master"),
+    (1200, "Diamond"),
+    (1100, "Platinum"),
+    (1000, "Gold"),
+    (900, "Silver"),
+]
+LOWEST_TIER = "Bronze"
+UNRANKED = "Unranked"
+
+
+def tier_of(rating: int, provisional: bool = False) -> str:
+    if provisional:
+        return UNRANKED
+
+    for floor, name in TIERS:
+        if rating >= floor:
+            return name
+
+    return LOWEST_TIER
+
 # Mods that do not change what a score means.
 _IGNORED_MODS = {"NF", "SD", "PF", "TD", "MR", "CL"}
 _KNOWN = ["EZ", "HD", "HR", "DT", "HT", "FL", "SO"]
@@ -75,6 +101,10 @@ class Rating:
     provisional: bool
     # mod bucket -> (scores, % above / below what the rating predicts)
     mods: dict[str, tuple[int, float]] = field(default_factory=dict)
+
+    @property
+    def tier(self) -> str:
+        return tier_of(self.rating, self.provisional)
 
 
 @dataclass(slots=True)
