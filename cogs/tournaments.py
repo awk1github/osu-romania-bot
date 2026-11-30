@@ -23,12 +23,14 @@ from utils import tournament_import as importer
 from utils import tournament_sheet as sheet
 from utils import tournament_stats as stats
 from utils import tournament_wiki as wiki_data
+from utils import scene_stats
 from utils import tournament_hub as hub
 from utils import tournament_skill as skill
 from utils import tournament_submit as submit
 from utils import tournament_social as social
 from views.tournament import (
     FollowButton,
+    HubPageButton,
     HubSelect,
     LFTButton,
     LFTDoneButton,
@@ -2243,6 +2245,7 @@ class Tournaments(commands.Cog):
             RejectSubmission,
             VoteSubmission,
             HubSelect,
+            HubPageButton,
         )
 
         self.background_loop.start()
@@ -2377,6 +2380,7 @@ class Tournaments(commands.Cog):
                 items,
                 hub.recent_results(guild.id, bracket),
                 review["review_channel_id"] if review else None,
+                fact=scene_stats.fun_fact(scene_stats.overview(guild.id)),
             )
             view = hub_view(bracket, [item.row for item in items])
 

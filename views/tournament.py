@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 
 import discord
 
+from utils import scene_stats
 from utils import tournaments as db
 from utils.embeds import EmbedFactory
 from utils.tournament_embed import build_tournament_embed, discord_timestamp
@@ -642,15 +643,99 @@ class HubSelect(
             return
 
         entries = db.get_entries(row["id"])
+        embeds = [build_tournament_embed(row, entries)]
+        teams = scene_stats.team_embed(row, *scene_stats.team_lines(row["id"]))
+
+        if teams is not None:
+            embeds.append(teams)
 
         await interaction.followup.send(
-            embed=build_tournament_embed(row, entries),
+            embeds=embeds,
             view=build_post_view(row, self.bracket),
             ephemeral=True,
         )
 
 
+HUB_PAGES = {
+    "overview": ("Scene overview", "📊"),
+    "teams": ("Teams & standings", "👥"),
+}
+
+
+class HubPageButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"tournament:hubpage:(?P<page>[a-z]+):(?P<bracket>[a-z0-9_]+)",
+):
+    """A button of the hub that opens one stats page, privately."""
+
+    def __init__(self, page: str, bracket: str):
+        self.page = page
+        self.bracket = bracket
+        label, emoji = HUB_PAGES[page]
+
+        super().__init__(
+            discord.ui.Button(
+                label=label,
+                emoji=emoji,
+                style=discord.ButtonStyle.primary,
+                custom_id=f"tournament:hubpage:{page}:{bracket}",
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Button,
+        match: re.Match[str],
+    ):
+        if match["page"] not in HUB_PAGES:
+            raise ValueError("unknown hub page")
+
+        return cls(match["page"], match["bracket"])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+
+        if interaction.guild is None:
+            return
+
+        guild_id = interaction.guild.id
+
+        if self.page == "overview":
+            embeds = [
+                scene_stats.overview_embed(scene_stats.overview(guild_id))
+            ]
+        else:
+            embeds = []
+
+            for item in db.active_tournaments(guild_id, self.bracket):
+                embed = scene_stats.team_embed(
+                    item.row, *scene_stats.team_lines(item.row["id"])
+                )
+
+                if embed is not None:
+                    embeds.append(embed)
+
+            embeds = embeds[:5]
+
+            if not embeds:
+                embeds = [
+                    EmbedFactory.error(
+                        "Nothing to show yet",
+                        "No active tournament has teams or matches "
+                        "imported yet.",
+                    )
+                ]
+
+        await interaction.followup.send(embeds=embeds, ephemeral=True)
+
+
 def hub_view(bracket: str, rows: list[sqlite3.Row]) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
     view.add_item(HubSelect(bracket, rows))
+
+    for page in HUB_PAGES:
+        view.add_item(HubPageButton(page, bracket))
+
     return view

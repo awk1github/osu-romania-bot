@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 
 import discord
 
+from utils import scene_stats
 from utils import tournaments as db
 from utils import tournament_wiki as wiki
 from utils.tournament_embed import bracket_size_text, discord_timestamp
@@ -214,6 +215,7 @@ def header(
     shown: int,
     submit_channel_id: int | None,
     now: datetime | None = None,
+    fact: str | None = None,
 ) -> discord.Embed:
     now = now or datetime.now(timezone.utc)
     open_now = [
@@ -249,8 +251,11 @@ def header(
     if items:
         lines.append(
             "Pick a tournament in the menu under the board for its "
-            "details, and a button to follow it."
+            "details and teams, or open a stats page with the buttons."
         )
+
+    if fact:
+        lines.append(f"💡 {fact}")
 
     if submit_channel_id:
         lines.append(
@@ -310,6 +315,7 @@ def build_hub(
     results: list[Result],
     submit_channel_id: int | None = None,
     now: datetime | None = None,
+    fact: str | None = None,
 ) -> list[discord.Embed]:
     """
     The embeds of one hub message: header, cards, recent results.
@@ -321,7 +327,7 @@ def build_hub(
 
     def assemble(count: int) -> list[discord.Embed]:
         embeds = [
-            header(label, items, count, submit_channel_id, now),
+            header(label, items, count, submit_channel_id, now, fact),
             *cards[:count],
         ]
 
