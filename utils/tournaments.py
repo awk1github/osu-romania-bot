@@ -190,6 +190,11 @@ def ensure_tables() -> None:
         )
         _add_missing_columns(
             connection,
+            "tournament_match_players",
+            {"played": "INTEGER NOT NULL DEFAULT 1"},
+        )
+        _add_missing_columns(
+            connection,
             "tournament_brackets",
             {
                 "hub_channel_id": "INTEGER",

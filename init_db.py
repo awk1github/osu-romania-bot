@@ -224,6 +224,9 @@ CREATE TABLE IF NOT EXISTS tournament_match_players (
     osu_username TEXT NOT NULL,
     country_code TEXT,
     side TEXT,
+    -- 0 when the player is listed for the match in the tournament
+    -- sheet (their team played) but never scored in the lobby.
+    played INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (match_id, osu_id)
 );
 

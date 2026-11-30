@@ -1,4 +1,5 @@
 import asyncio
+import io
 import os
 import sqlite3
 from datetime import datetime, timezone
@@ -17,6 +18,7 @@ from utils.tournament_embed import (
     discord_timestamp,
 )
 from utils import tournament_import as importer
+from utils import tournament_sheet as sheet
 from utils import tournament_stats as stats
 from utils import tournament_social as social
 from views.tournament import (
@@ -604,6 +606,264 @@ class LineupModal(discord.ui.Modal, title="Edit lineup"):
                 embed=embed,
                 ephemeral=True,
             )
+
+
+# --------------------------------------------------
+# TOURNAMENT PROFILE
+# --------------------------------------------------
+
+def _percent(value: float | None) -> str:
+    return f"{value * 100:.0f}%" if value is not None else "—"
+
+
+def profile_embed(profile: stats.Profile) -> discord.Embed:
+    embed = discord.Embed(
+        title=f"🏆 Tournament Profile — {profile.username}",
+        url=f"https://osu.ppy.sh/users/{profile.osu_id}",
+        color=discord.Color.gold(),
+    )
+    embed.set_thumbnail(url=f"https://a.ppy.sh/{profile.osu_id}")
+
+    overview = [f"**{profile.tournaments}** tournament(s)"]
+
+    if profile.titles:
+        overview.append(f"🥇 **{profile.titles}** title(s)")
+
+    if profile.matches:
+        record = (
+            f"**{profile.wins}W–{profile.losses}L** in "
+            f"{profile.matches} match(es)"
+        )
+
+        if profile.win_rate is not None:
+            record += f" ({_percent(profile.win_rate)})"
+
+        overview.append(record)
+
+    if profile.maps_decided:
+        overview.append(
+            f"Maps won: **{profile.maps_won}/{profile.maps_decided}** "
+            f"({_percent(profile.map_win_rate)})"
+        )
+
+    if profile.listed:
+        overview.append(
+            f"Listed for **{profile.listed}** more match(es) "
+            "without playing"
+        )
+
+    embed.add_field(
+        name="Overview",
+        value="\n".join(overview),
+        inline=False,
+    )
+
+    if profile.best_finish:
+        embed.add_field(
+            name="Best finish",
+            value=profile.best_finish,
+            inline=False,
+        )
+
+    recent = []
+
+    for item in profile.history[:8]:
+        line = f"**{item.name}**"
+
+        if item.team:
+            line += f" — {item.team}"
+
+        _, finish = stats.finish_text(item)
+
+        if finish:
+            line += f" — {finish}"
+
+        recent.append(line)
+
+    if recent:
+        embed.add_field(
+            name="Tournaments",
+            value="\n".join(recent)[:1000],
+            inline=False,
+        )
+
+    embed.set_footer(
+        text="Pick a tournament below for the details, or get the "
+        "full list of matches as a text file."
+    )
+
+    return embed
+
+
+def tournament_detail_embed(
+    profile: stats.Profile,
+    item,
+    lines,
+) -> discord.Embed:
+    embed = discord.Embed(
+        title=f"{item.name} — {profile.username}",
+        color=discord.Color.gold(),
+    )
+
+    facts = []
+
+    if item.team:
+        facts.append(f"Team: **{item.team}**")
+
+    _, finish = stats.finish_text(item)
+
+    if finish:
+        facts.append(finish)
+
+    if item.matches or item.wins or item.losses:
+        facts.append(
+            f"Record: **{item.wins}W–{item.losses}L** in "
+            f"{item.matches} match(es)"
+        )
+
+    if item.listed:
+        facts.append(
+            f"Listed for **{item.listed}** match(es) without playing"
+        )
+
+    if item.qualifier:
+        facts.append("Played in the qualifiers")
+
+    if item.imported is False and not lines:
+        facts.append(
+            "Hosted through this bot: only the lineup is stored."
+        )
+
+    embed.description = "\n".join(facts) or "No details stored."
+
+    text_lines = [stats.match_line_text(line) for line in lines]
+    chunks = stats.chunk_lines(text_lines)
+
+    for index, chunk in enumerate(chunks[:3]):
+        embed.add_field(
+            name="Matches" if index == 0 else "Matches (cont.)",
+            value=chunk,
+            inline=False,
+        )
+
+    shown = sum(chunk.count("\n") + 1 for chunk in chunks[:3])
+
+    if shown < len(text_lines):
+        embed.set_footer(
+            text=f"{len(text_lines) - shown} more match(es): use the "
+            "match list file."
+        )
+
+    return embed
+
+
+class TournamentPicker(discord.ui.Select):
+    def __init__(self, profile: stats.Profile):
+        self.profile = profile
+
+        options = []
+
+        for item in profile.history[:25]:
+            _, finish = stats.finish_text(item)
+            record = (
+                f"{item.wins}W-{item.losses}L"
+                if item.wins or item.losses
+                else ""
+            )
+            description = " · ".join(
+                part for part in (finish, record) if part
+            )
+
+            options.append(
+                discord.SelectOption(
+                    label=item.name[:100],
+                    value=str(item.tournament_id),
+                    description=description[:100] or None,
+                )
+            )
+
+        super().__init__(
+            placeholder="See what they did in a tournament…",
+            options=options,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        tournament_id = int(self.values[0])
+
+        item = next(
+            (
+                entry
+                for entry in self.profile.history
+                if entry.tournament_id == tournament_id
+            ),
+            None,
+        )
+
+        if item is None:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Not Found",
+                    "I could not find that tournament.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        lines = importer.match_lines(
+            self.profile.osu_id,
+            tournament_id,
+        )
+
+        await interaction.response.send_message(
+            embed=tournament_detail_embed(self.profile, item, lines),
+            ephemeral=True,
+        )
+
+
+class ProfileView(discord.ui.View):
+    def __init__(self, profile: stats.Profile):
+        super().__init__(timeout=900)
+
+        self.profile = profile
+        self.add_item(TournamentPicker(profile))
+
+    @discord.ui.button(
+        label="Match list (.txt)",
+        emoji="📄",
+        style=discord.ButtonStyle.secondary,
+    )
+    async def match_list(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button,
+    ) -> None:
+        lines = importer.match_lines(self.profile.osu_id)
+
+        if not lines:
+            await interaction.response.send_message(
+                embed=EmbedFactory.info(
+                    "No Matches",
+                    "I have no stored matches for this player.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        data = stats.match_list_text(lines).encode("utf-8")
+
+        await interaction.response.send_message(
+            content=(
+                f"**{len(lines)}** match(es) for "
+                f"**{self.profile.username}**:"
+            ),
+            file=discord.File(
+                io.BytesIO(data),
+                filename=(
+                    f"tournament-matches-{self.profile.osu_id}.txt"
+                ),
+            ),
+            ephemeral=True,
+        )
 
 
 # --------------------------------------------------
@@ -1660,7 +1920,14 @@ class Tournaments(commands.Cog):
         teams: int | None = None,
     ) -> discord.Embed:
         sheet_id = importer.parse_sheet_id(sheet_url)
-        title, links = await importer.read_sheet(sheet_id, api_key)
+        known_names, id_names = importer.known_player_names()
+        title, scan = await sheet.read_sheet(
+            sheet_id,
+            api_key,
+            known_names,
+            id_names,
+        )
+        links = scan.links
 
         if not links:
             raise importer.SheetImportError(
@@ -1678,8 +1945,10 @@ class Tournaments(commands.Cog):
         skipped = 0
         failed: list[int] = []
 
+        listed_only = 0
+
         for index, link in enumerate(links, start=1):
-            tab, stage, match_id = link
+            tab, stage, match_id = link.tab, link.stage, link.match_id
             if index % 20 == 0:
                 try:
                     await interaction.edit_original_response(
@@ -1710,6 +1979,7 @@ class Tournaments(commands.Cog):
                     or stage == importer.QUALIFIERS
                 ),
                 known_ids=known,
+                listed=scan.listed_for(link, known_names, id_names),
             )
 
             if summary is None:
@@ -1717,6 +1987,9 @@ class Tournaments(commands.Cog):
             else:
                 summary.mp_id = match_id
                 summaries.append(summary)
+                listed_only += sum(
+                    1 for player in summary.players if not player.played
+                )
 
             await asyncio.sleep(0.4)
 
@@ -1757,6 +2030,7 @@ class Tournaments(commands.Cog):
             summaries,
             stage_counts,
             teams,
+            scan.roster,
         )
 
         lines = [
@@ -1769,6 +2043,8 @@ class Tournaments(commands.Cog):
             f"• Maps stored: **{stats['games']}**",
             f"• Romanian players found: **{stats['players']}**",
             f"• Skipped (no Romanian player / no maps): **{skipped}**",
+            f"• Players found in the team list: **{len(scan.roster)}**",
+            f"• Listed for a match without playing: **{listed_only}**",
         ]
 
         if failed:
@@ -1991,7 +2267,7 @@ class Tournaments(commands.Cog):
 
     @app_commands.command(
         name="tournament-profile",
-        description="A player's tournament record and performance.",
+        description="A player's tournament record and history.",
     )
     @app_commands.describe(
         player="osu! username (leave empty for yourself).",
@@ -2047,120 +2323,9 @@ class Tournaments(commands.Cog):
             return
 
         await interaction.response.send_message(
-            embed=self.profile_embed(profile),
+            embed=profile_embed(profile),
+            view=ProfileView(profile),
         )
-
-    @staticmethod
-    def profile_embed(profile: stats.Profile) -> discord.Embed:
-        embed = discord.Embed(
-            title=f"🏆 Tournament Profile — {profile.username}",
-            url=f"https://osu.ppy.sh/users/{profile.osu_id}",
-            color=discord.Color.gold(),
-        )
-        embed.set_thumbnail(url=f"https://a.ppy.sh/{profile.osu_id}")
-
-        def pct(value: float | None) -> str:
-            return f"{value * 100:.0f}%" if value is not None else "—"
-
-        overview = [f"**{profile.tournaments}** tournament(s)"]
-
-        if profile.titles:
-            overview.append(f"🥇 **{profile.titles}** title(s)")
-
-        if profile.matches:
-            record = (
-                f"**{profile.wins}W–{profile.losses}L** in "
-                f"{profile.matches} match(es)"
-            )
-
-            if profile.win_rate is not None:
-                record += f" ({pct(profile.win_rate)})"
-
-            overview.append(record)
-
-        if profile.maps_decided:
-            overview.append(
-                f"Maps won: **{profile.maps_won}/"
-                f"{profile.maps_decided}** "
-                f"({pct(profile.map_win_rate)})"
-            )
-
-        embed.add_field(
-            name="Overview",
-            value="\n".join(overview),
-            inline=True,
-        )
-
-        performance = [f"Maps played: **{profile.maps_played}**"]
-
-        if profile.accuracy is not None:
-            performance.append(f"Average accuracy: **{profile.accuracy:.2f}%**")
-
-        if profile.index is not None:
-            performance.append(
-                f"Score vs lobby average: **{profile.index * 100:.0f}%**"
-            )
-
-        embed.add_field(
-            name="Performance",
-            value="\n".join(performance),
-            inline=True,
-        )
-
-        if profile.best_finish:
-            embed.add_field(
-                name="Best finish",
-                value=profile.best_finish,
-                inline=False,
-            )
-
-        mod_lines = []
-
-        for category, mod_stats in sorted(
-            profile.by_mods.items(),
-            key=lambda item: -item[1].maps,
-        )[:6]:
-            line = f"`{category}` — {mod_stats.maps} map(s)"
-
-            if mod_stats.index is not None:
-                line += f", {mod_stats.index * 100:.0f}% of lobby avg"
-
-            mod_lines.append(line)
-
-        if mod_lines:
-            embed.add_field(
-                name="By mods",
-                value="\n".join(mod_lines),
-                inline=False,
-            )
-
-        if profile.best_maps:
-            embed.add_field(
-                name="Best maps (vs the lobby)",
-                value="\n".join(
-                    f"[{item.beatmap_id}]"
-                    f"(https://osu.ppy.sh/b/{item.beatmap_id}) "
-                    f"`{item.mods}` — {item.index * 100:.0f}% "
-                    f"({item.score:,})"
-                    for item in profile.best_maps
-                ),
-                inline=False,
-            )
-
-        if profile.recent:
-            embed.add_field(
-                name="Recent tournaments",
-                value="\n".join(profile.recent),
-                inline=False,
-            )
-
-        embed.set_footer(
-            text="Score vs lobby average: your score divided by the "
-            "average of every passing score on the same map "
-            "(100% = lobby average)."
-        )
-
-        return embed
 
     # --------------------------------------------------
     # PINGS (everyone, opt-in)

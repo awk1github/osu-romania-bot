@@ -10,17 +10,13 @@ Nothing in this module imports discord.
 
 from __future__ import annotations
 
-import asyncio
 import math
 import re
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
-from typing import NamedTuple
 from datetime import datetime, timezone
 from typing import Any
-
-import aiohttp
 
 from utils import tournaments as db
 
@@ -71,12 +67,6 @@ def extract_match_ids(text: str | None) -> list[int]:
         return []
 
     return [int(found) for found in MATCH_LINK.findall(text)]
-
-
-class FoundLink(NamedTuple):
-    tab: str
-    stage: str
-    match_id: int
 
 
 # ---- stages ----------------------------------------------------------
@@ -160,119 +150,6 @@ def stage_rank(stage: str | None) -> int:
     return found[1] if found else 0
 
 
-def links_from_cells(
-    tabs: Iterable[tuple[str, Iterable[str | None]]],
-) -> list[FoundLink]:
-    """
-    Find match ids in a sheet.
-
-    `tabs` is (tab name, cell texts in reading order: row by row,
-    left to right). A cell can contribute several strings (its
-    visible text, its hyperlink target, its formula). Returns each id
-    once, in order, with its tab and its stage: the last stage heading
-    seen before it on that tab, or the tab name when the tab has none.
-    """
-
-    seen: set[int] = set()
-    found: list[FoundLink] = []
-
-    for tab, texts in tabs:
-        stage = None
-
-        if is_qualifier_tab(tab):
-            stage = QUALIFIERS
-
-        for text in texts:
-            heading = normalize_stage(text)
-
-            if heading:
-                stage = heading[0]
-
-            for match_id in extract_match_ids(text):
-                if match_id not in seen:
-                    seen.add(match_id)
-                    found.append(
-                        FoundLink(tab, stage or tab, match_id)
-                    )
-
-    return found
-
-
-def links_from_grid(payload: dict[str, Any]) -> list[FoundLink]:
-    """Parse a Google Sheets API response (includeGridData=true)."""
-
-    tabs = []
-
-    for sheet in payload.get("sheets") or []:
-        title = (sheet.get("properties") or {}).get("title", "?")
-        cells = []
-
-        for data in sheet.get("data") or []:
-            for row in data.get("rowData") or []:
-                for cell in row.get("values") or []:
-                    entered = cell.get("userEnteredValue") or {}
-                    # Visible text first, so a heading in the same cell
-                    # as a link applies to it.
-                    cells.extend(
-                        [
-                            cell.get("formattedValue"),
-                            entered.get("stringValue"),
-                            entered.get("formulaValue"),
-                            cell.get("hyperlink"),
-                        ]
-                    )
-
-        tabs.append((title, cells))
-
-    return links_from_cells(tabs)
-
-
-async def read_sheet(
-    sheet_id: str,
-    api_key: str,
-) -> tuple[str, list[FoundLink]]:
-    """Download a public sheet and return (title, [(tab, match id)])."""
-
-    url = f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}"
-    params = {
-        "includeGridData": "true",
-        "fields": (
-            "properties.title,"
-            "sheets(properties.title,data(rowData(values("
-            "formattedValue,hyperlink,userEnteredValue))))"
-        ),
-        "key": api_key,
-    }
-
-    timeout = aiohttp.ClientTimeout(total=90)
-
-    try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(url, params=params) as response:
-                if response.status in (403, 404):
-                    raise SheetImportError(
-                        "I could not read that sheet. Make sure it is "
-                        "shared as **Anyone with the link can view** "
-                        "and that the Google API key is valid."
-                    )
-
-                if response.status != 200:
-                    raise SheetImportError(
-                        f"Google answered with HTTP {response.status}."
-                    )
-
-                payload = await response.json()
-
-    except (aiohttp.ClientError, asyncio.TimeoutError) as error:
-        raise SheetImportError(
-            f"Could not reach Google Sheets ({type(error).__name__})."
-        ) from error
-
-    title = (payload.get("properties") or {}).get("title", "Imported")
-
-    return title, links_from_grid(payload)
-
-
 # --------------------------------------------------
 # MATCH DATA
 # --------------------------------------------------
@@ -303,6 +180,10 @@ class PlayerRow:
     username: str
     country: str | None
     side: str | None
+    # False for a player the sheet lists for the match (their team
+    # played it) who never scored in the lobby.
+    played: bool = True
+    team: str | None = None
 
 
 @dataclass(slots=True)
@@ -318,6 +199,10 @@ class MatchSummary:
     points_b: int | None
     players: list[PlayerRow]
     games: list[GameRow]
+
+
+def _same(left: str, right: str) -> bool:
+    return db.normalize_name(left) == db.normalize_name(right)
 
 
 def _mods_text(mods: Any) -> str:
@@ -336,6 +221,39 @@ def _mods_text(mods: Any) -> str:
             parts.append(str(mod).upper())
 
     return "".join(parts)
+
+
+# The API names the score differently depending on its version:
+# newer versions drop `score` and use lazer-style fields. The classic
+# (stable / ScoreV2) number is what tournaments use.
+SCORE_KEYS = (
+    "legacy_total_score",
+    "classic_total_score",
+    "score",
+    "total_score",
+)
+
+
+def _score_value(raw: dict[str, Any]) -> int:
+    fallback = 0
+
+    for key in SCORE_KEYS:
+        value = raw.get(key)
+
+        if value is None:
+            continue
+
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            continue
+
+        if number > 0:
+            return number
+
+        fallback = number
+
+    return fallback
 
 
 def _truthy(value: Any, default: bool = True) -> bool:
@@ -414,11 +332,17 @@ def summarize_match(
     stage: str,
     qualifier: bool = False,
     known_ids: set[int] | frozenset[int] = frozenset(),
+    listed: dict[int, tuple[str, str | None]] | None = None,
 ) -> MatchSummary | None:
     """
     Turn raw API data into a MatchSummary, or None when the match is
     not worth keeping (no maps played, not osu!standard, or no
     Romanian player took part).
+
+    `listed` maps osu id -> (username, team) for players the sheet
+    lists for this match. Those who did not score are kept as players
+    with played=False, and a match is kept for them even if no
+    Romanian scored.
     """
 
     info = data.get("match") or {}
@@ -449,7 +373,7 @@ def summarize_match(
             scores.append(
                 ScoreRow(
                     osu_id=int(user_id),
-                    score=int(raw.get("score") or 0),
+                    score=_score_value(raw),
                     accuracy=raw.get("accuracy"),
                     mods=_mods_text(raw.get("mods")),
                     team=str((raw.get("match") or {}).get("team") or ""),
@@ -569,10 +493,12 @@ def summarize_match(
             )
         )
 
+    listed = listed or {}
+
     if not any(
         player.country == HOME_COUNTRY or player.osu_id in known_ids
         for player in players
-    ):
+    ) and not (listed and not is_qualifier):
         return None
 
     # ---- names ----------------------------------------------------
@@ -589,6 +515,41 @@ def summarize_match(
         elif not team_mode:
             by_side = {p.side: p.username for p in players}
             team_a, team_b = by_side.get("a"), by_side.get("b")
+
+    # Listed players who did not play: side comes from the team name
+    # in the lobby title.
+    if not is_qualifier:
+        scored = {player.osu_id for player in players}
+
+        for osu_id, (username, team) in listed.items():
+            if osu_id in scored:
+                continue
+
+            side = None
+
+            if team and team_a and _same(team, team_a):
+                side = "a"
+            elif team and team_b and _same(team, team_b):
+                side = "b"
+
+            players.append(
+                PlayerRow(
+                    osu_id=osu_id,
+                    username=username,
+                    country=HOME_COUNTRY,
+                    side=side,
+                    played=False,
+                    team=team,
+                )
+            )
+
+        for player in players:
+            if player.team is None:
+                player.team = (
+                    team_a
+                    if player.side == "a"
+                    else team_b if player.side == "b" else None
+                )
 
     return MatchSummary(
         mp_id=int(info.get("id") or 0),
@@ -659,7 +620,7 @@ def explain_match(
 
             parts.append(
                 f"{user.get('username', raw.get('user_id'))}"
-                f" [{country}] {team} {raw.get('score')}{failed}"
+                f" [{country}] {team} {_score_value(raw):,}{failed}"
             )
 
         lines.append(
@@ -670,6 +631,16 @@ def explain_match(
 
     if len(finished) > 12:
         lines.append(f"… and {len(finished) - 12} more games")
+
+    for game in finished:
+        scores = game.get("scores") or []
+
+        if scores and not _score_value(scores[0]):
+            lines.append(
+                "⚠️ Scores read as 0. Fields in the first score: "
+                + ", ".join(sorted(scores[0]))
+            )
+            break
 
     summary = summarize_match(
         data,
@@ -704,6 +675,34 @@ def explain_match(
         )
 
     return lines
+
+
+def known_player_names() -> tuple[dict[str, int], dict[int, str]]:
+    """
+    Players to look for in a sheet: (normalised username -> osu id,
+    osu id -> username), from linked members, the Romanian players
+    list and earlier tournament lineups.
+    """
+
+    with db.connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT osu_id, osu_username FROM osu_accounts
+            UNION
+            SELECT osu_id, osu_username FROM osu_counties
+            UNION
+            SELECT osu_id, osu_username FROM tournament_entries
+            """
+        ).fetchall()
+
+    by_name: dict[str, int] = {}
+    by_id: dict[int, str] = {}
+
+    for row in rows:
+        by_name[db.normalize_name(row["osu_username"])] = row["osu_id"]
+        by_id.setdefault(row["osu_id"], row["osu_username"])
+
+    return by_name, by_id
 
 
 def is_qualifier_tab(tab: str) -> bool:
@@ -801,6 +800,7 @@ def store_matches(
     summaries: list[MatchSummary],
     stage_counts: dict[str, int] | None = None,
     teams: int | None = None,
+    roster: dict[int, tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     """
     Save matches (replacing any earlier copy of the same match), add
@@ -855,9 +855,9 @@ def store_matches(
                     """
                     INSERT INTO tournament_match_players (
                         match_id, osu_id, osu_username,
-                        country_code, side
+                        country_code, side, played
                     )
-                    VALUES (?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?)
                     """,
                     (
                         match_id,
@@ -865,6 +865,7 @@ def store_matches(
                         player.username,
                         player.country,
                         player.side,
+                        int(player.played),
                     ),
                 )
 
@@ -916,12 +917,7 @@ def store_matches(
                 if player.country != HOME_COUNTRY:
                     continue
 
-                team = None
-
-                if player.side == "a":
-                    team = match.team_a
-                elif player.side == "b":
-                    team = match.team_b
+                team = player.team
 
                 connection.execute(
                     """
@@ -945,6 +941,26 @@ def store_matches(
                         0,
                     ),
                 )
+
+        # Players found in the sheet's team list took part in the
+        # tournament even if they never played a lobby.
+        for osu_id, (username, team) in (roster or {}).items():
+            connection.execute(
+                """
+                INSERT INTO tournament_entries (
+                    tournament_id, osu_id, osu_username,
+                    team_name, sort_order
+                )
+                VALUES (?, ?, ?, ?, 0)
+                ON CONFLICT(tournament_id, osu_id) DO UPDATE SET
+                    osu_username = excluded.osu_username,
+                    team_name = COALESCE(
+                        excluded.team_name,
+                        tournament_entries.team_name
+                    )
+                """,
+                (tournament_id, osu_id, username, team),
+            )
 
         if stage_counts is not None:
             connection.execute(
@@ -1110,10 +1126,113 @@ class HistoryItem:
     matches: int = 0
     wins: int = 0
     losses: int = 0
+    # Matches the sheet lists for the player's team that they did
+    # not play themselves.
+    listed: int = 0
     qualifier: bool = False
     round_reached: str | None = None
     placement: int | None = None
     teams: int | None = None
+
+
+@dataclass(slots=True)
+class MatchLine:
+    """One match in a player's history."""
+
+    tournament_id: int
+    tournament: str
+    stage: str | None
+    kind: str
+    name: str
+    team_a: str | None
+    team_b: str | None
+    points_a: int | None
+    points_b: int | None
+    side: str | None
+    played: bool
+    mp_id: int
+    played_at: str | None
+    maps: int
+
+    @property
+    def result(self) -> str | None:
+        """'W', 'L' or None (unknown, a tie, or not a played match)."""
+
+        if (
+            self.kind != "match"
+            or not self.played
+            or not self.side
+            or self.points_a is None
+            or self.points_b is None
+        ):
+            return None
+
+        mine = self.points_a if self.side == "a" else self.points_b
+        theirs = self.points_b if self.side == "a" else self.points_a
+
+        if mine > theirs:
+            return "W"
+
+        if theirs > mine:
+            return "L"
+
+        return None
+
+
+def match_lines(
+    osu_id: int,
+    tournament_id: int | None = None,
+) -> list[MatchLine]:
+    """
+    Every match a player is attached to (played, or listed for their
+    team), newest first. Optionally only one tournament's.
+    """
+
+    query = """
+        SELECT t.id AS tournament_id, t.name AS tournament,
+               m.stage, m.kind, m.name, m.team_a, m.team_b,
+               m.points_a, m.points_b, m.mp_id, m.played_at,
+               p.side, p.played,
+               (
+                   SELECT COUNT(*)
+                   FROM tournament_match_scores s
+                   WHERE s.match_id = m.id AND s.osu_id = p.osu_id
+               ) AS maps
+        FROM tournament_match_players p
+        JOIN tournament_matches m ON m.id = p.match_id
+        JOIN tournaments t ON t.id = m.tournament_id
+        WHERE p.osu_id = ?
+    """
+    params: list[Any] = [osu_id]
+
+    if tournament_id is not None:
+        query += " AND t.id = ?"
+        params.append(tournament_id)
+
+    query += " ORDER BY m.played_at DESC, m.mp_id DESC"
+
+    with db.connect() as connection:
+        rows = connection.execute(query, params).fetchall()
+
+    return [
+        MatchLine(
+            tournament_id=row["tournament_id"],
+            tournament=row["tournament"],
+            stage=row["stage"],
+            kind=row["kind"],
+            name=row["name"] or "",
+            team_a=row["team_a"],
+            team_b=row["team_b"],
+            points_a=row["points_a"],
+            points_b=row["points_b"],
+            side=row["side"],
+            played=bool(row["played"]),
+            mp_id=row["mp_id"],
+            played_at=row["played_at"],
+            maps=row["maps"],
+        )
+        for row in rows
+    ]
 
 
 def player_history(osu_id: int) -> list[HistoryItem]:
@@ -1129,7 +1248,7 @@ def player_history(osu_id: int) -> list[HistoryItem]:
             """
             SELECT t.id, t.name, t.imported, t.teams,
                    m.kind, m.played_at, m.points_a, m.points_b,
-                   m.team_a, m.team_b, p.side
+                   m.team_a, m.team_b, p.side, p.played, p.osu_username
             FROM tournament_match_players p
             JOIN tournament_matches m ON m.id = p.match_id
             JOIN tournaments t ON t.id = m.tournament_id
@@ -1166,6 +1285,10 @@ def player_history(osu_id: int) -> list[HistoryItem]:
 
         if row["kind"] == "qualifier":
             item.qualifier = True
+            continue
+
+        if not row["played"]:
+            item.listed += 1
             continue
 
         item.matches += 1
