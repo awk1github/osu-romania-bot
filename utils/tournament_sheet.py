@@ -81,6 +81,22 @@ def _looks_like_team(key: str) -> bool:
     )
 
 
+def _starts_team(filled_counts: list[int], r: int) -> bool:
+    """
+    A name alone on its row whose next filled row (within a few rows)
+    holds several names: the heading of a roster, not a player.
+    """
+
+    if filled_counts[r] != 1:
+        return False
+
+    for count in filled_counts[r + 1 : r + 7]:
+        if count:
+            return count >= 2
+
+    return False
+
+
 def _visible(cell: Cell) -> str:
     """The text a person sees in a cell ('' if there is none)."""
 
@@ -106,6 +122,10 @@ class SheetScan:
     # osu id -> (username, team) for known players found in the
     # sheet's team list.
     roster: dict[int, tuple[str, str]] = field(default_factory=dict)
+    # Normalised team headings found in the team list. A player may be
+    # named like a team (a user called "Romania"), so these are never
+    # read as that player.
+    team_names: set[str] = field(default_factory=set)
 
     def listed_for(
         self,
@@ -122,6 +142,9 @@ class SheetScan:
         found: dict[int, tuple[str, str | None]] = {}
 
         for cell in cells:
+            if cell in self.team_names:
+                continue
+
             osu_id = known.get(cell)
 
             if osu_id is not None:
@@ -221,6 +244,10 @@ def scan_sheet(
             teams: list[tuple[int, int, str]] = []
             players: list[tuple[int, int, int]] = []
 
+            filled_counts = [
+                sum(1 for cell in row if _visible(cell)) for row in rows
+            ]
+
             for r, row in enumerate(rows):
                 # A team heading sits (almost) alone on its row. A row
                 # full of names is a list of players, e.g. a 1v1
@@ -234,7 +261,12 @@ def scan_sheet(
                     if not key:
                         continue
 
-                    if key in known:
+                    if key in known and _starts_team(filled_counts, r):
+                        # A player named like a team ("Romania"): the
+                        # heading of a roster, not the player.
+                        teams.append((r, c, _visible(cell)))
+                        scan.team_names.add(key)
+                    elif key in known:
                         players.append((r, c, known[key]))
                     elif key in candidates and filled <= HEADING_MAX_CELLS:
                         teams.append((r, c, candidates[key]))

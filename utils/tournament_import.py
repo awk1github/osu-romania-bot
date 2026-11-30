@@ -848,6 +848,20 @@ def store_matches(
     }
 
     with db.connect() as connection:
+        # An imported tournament's lineup comes only from its sheet and
+        # matches, so a re-import starts it afresh (this removes players
+        # an earlier, less accurate import added by mistake).
+        connection.execute(
+            """
+            DELETE FROM tournament_entries
+            WHERE tournament_id = ?
+              AND tournament_id IN (
+                  SELECT id FROM tournaments WHERE imported = 1
+              )
+            """,
+            (tournament_id,),
+        )
+
         for match in summaries:
             connection.execute(
                 """
