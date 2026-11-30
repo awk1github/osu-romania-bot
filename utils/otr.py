@@ -187,7 +187,14 @@ class OtrClient:
 
         matches = detail.get("matches") or []
 
-        if not matches or any(m.get("games") for m in matches):
+        if not matches:
+            return 0
+
+        has_games = any(m.get("games") for m in matches)
+
+        # Scores only name o!TR player ids: without a player list
+        # nobody can be matched to an osu! account.
+        if has_games and _players_of(detail):
             return 0
 
         fetched = 0
@@ -211,7 +218,16 @@ def describe(detail: dict[str, Any]) -> str:
     matches = detail.get("matches") or []
     games = sum(len(m.get("games") or []) for m in matches)
 
-    return f"{len(matches)} matches, {games} maps"
+    scores = sum(
+        len(g.get("scores") or [])
+        for m in matches
+        for g in (m.get("games") or [])
+    )
+
+    return (
+        f"{len(matches)} matches, {games} maps, {scores} scores, "
+        f"{len(_players_of(detail))} players"
+    )
 
 
 # --------------------------------------------------
