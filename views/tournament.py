@@ -17,7 +17,7 @@ import discord
 
 from utils import tournaments as db
 from utils.embeds import EmbedFactory
-from utils.tournament_embed import discord_timestamp
+from utils.tournament_embed import build_tournament_embed, discord_timestamp
 from utils.tournament_social import (
     build_lft_embed,
     follower_embed,
@@ -559,3 +559,98 @@ class LFTDoneButton(
         embed.set_footer(text="✅ Found a team")
 
         await interaction.response.edit_message(embed=embed, view=None)
+
+
+# --------------------------------------------------
+# HUB MENU
+# --------------------------------------------------
+
+HUB_MENU_LIMIT = 25  # Discord allows 25 options in a select
+
+
+class HubSelect(
+    discord.ui.DynamicItem[discord.ui.Select],
+    template=r"tournament:hub:(?P<bracket>[a-z0-9_]+)",
+):
+    """The menu under the hub board: pick a tournament for details."""
+
+    def __init__(
+        self,
+        bracket: str,
+        rows: list[sqlite3.Row] | None = None,
+    ):
+        self.bracket = bracket
+
+        options = [
+            discord.SelectOption(
+                label=row["name"][:100],
+                value=str(row["id"]),
+                description=(
+                    f"{row['format']} · "
+                    f"{db.format_rank_range(row['rank_min'], row['rank_max'])}"
+                )[:100],
+                emoji="▶️" if row["status"] == "ongoing" else "🟢",
+            )
+            for row in (rows or [])[:HUB_MENU_LIMIT]
+        ]
+
+        # A select needs at least one option, even on an empty board.
+        if not options:
+            options = [
+                discord.SelectOption(label="No active tournaments", value="0")
+            ]
+
+        super().__init__(
+            discord.ui.Select(
+                placeholder="Open a tournament for details…",
+                options=options,
+                custom_id=f"tournament:hub:{bracket}",
+                disabled=not rows,
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Select,
+        match: re.Match[str],
+    ):
+        return cls(match["bracket"])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+
+        if interaction.guild is None:
+            return
+
+        try:
+            tournament_id = int(interaction.data["values"][0])
+        except (KeyError, IndexError, ValueError):
+            return
+
+        row = db.get_tournament(tournament_id, interaction.guild.id)
+
+        if row is None:
+            await reply(
+                interaction,
+                EmbedFactory.error(
+                    "Tournament Not Found",
+                    "That tournament no longer exists.",
+                ),
+            )
+            return
+
+        entries = db.get_entries(row["id"])
+
+        await interaction.followup.send(
+            embed=build_tournament_embed(row, entries),
+            view=build_post_view(row, self.bracket),
+            ephemeral=True,
+        )
+
+
+def hub_view(bracket: str, rows: list[sqlite3.Row]) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    view.add_item(HubSelect(bracket, rows))
+    return view

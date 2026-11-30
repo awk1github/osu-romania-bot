@@ -15,7 +15,6 @@ from utils.embeds import EmbedFactory
 from utils.osu_api import OsuAPI
 from utils.tournament_embed import (
     bracket_size_text,
-    build_hub_embed,
     build_tournament_embed,
     discord_timestamp,
 )
@@ -24,20 +23,25 @@ from utils import tournament_import as importer
 from utils import tournament_sheet as sheet
 from utils import tournament_stats as stats
 from utils import tournament_wiki as wiki_data
+from utils import tournament_hub as hub
 from utils import tournament_skill as skill
 from utils import tournament_submit as submit
 from utils import tournament_social as social
 from views.tournament import (
     FollowButton,
+    HubSelect,
     LFTButton,
     LFTDoneButton,
     UnfollowButton,
     build_post_view,
+    hub_view,
 )
 
 load_dotenv()
 
 GUILD_ID = int(os.getenv("GUILD_ID"))
+
+HUB_REFRESH_EVERY = 10  # background passes (one per minute)
 
 BRACKET_CHOICES = [
     app_commands.Choice(name=label, value=key)
@@ -2224,6 +2228,7 @@ class Tournaments(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.import_lock = asyncio.Lock()
+        self.hub_tick = 0
         db.ensure_tables()
 
     async def cog_load(self) -> None:
@@ -2237,6 +2242,7 @@ class Tournaments(commands.Cog):
             ApproveSubmission,
             RejectSubmission,
             VoteSubmission,
+            HubSelect,
         )
 
         self.background_loop.start()
@@ -2248,9 +2254,19 @@ class Tournaments(commands.Cog):
     async def background_loop(self) -> None:
         """Deadline reminders and expiring old LFT posts."""
 
+        self.hub_tick += 1
+
         try:
             await social.run_reminders(self.bot)
             await social.expire_lft(self.bot)
+
+            # Deadlines pass without any command, so the boards
+            # are re-rendered now and then (about every 10 minutes).
+            if self.hub_tick % HUB_REFRESH_EVERY == 0:
+                for guild in self.bot.guilds:
+                    await self.refresh_hubs(
+                        guild, list(db.get_brackets(guild.id))
+                    )
 
         except Exception as error:
             # One bad pass must not stop the loop.
@@ -2354,16 +2370,21 @@ class Tournaments(commands.Cog):
             if not isinstance(channel, discord.TextChannel):
                 continue
 
-            embed = build_hub_embed(
+            items = db.active_tournaments(guild.id, bracket)
+            review = submit.get_settings(guild.id)
+            embeds = hub.build_hub(
                 db.bracket_label(bracket),
-                db.active_tournaments(guild.id, bracket),
+                items,
+                hub.recent_results(guild.id, bracket),
+                review["review_channel_id"] if review else None,
             )
+            view = hub_view(bracket, [item.row for item in items])
 
             if settings["hub_message_id"]:
                 try:
                     await channel.get_partial_message(
                         settings["hub_message_id"]
-                    ).edit(embed=embed)
+                    ).edit(content=None, embeds=embeds, view=view)
                     continue
 
                 except discord.NotFound:
@@ -2373,7 +2394,7 @@ class Tournaments(commands.Cog):
                     continue
 
             try:
-                message = await channel.send(embed=embed)
+                message = await channel.send(embeds=embeds, view=view)
 
             except (discord.Forbidden, discord.HTTPException):
                 continue

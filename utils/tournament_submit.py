@@ -153,9 +153,11 @@ def match_format(*texts: str) -> tuple[int, str] | None:
     """(players per side, '2v2') from the first text that states one."""
 
     for text in texts:
-        match = re.search(r"\b(\d)\s*v\s*(\d)\b", text or "", re.IGNORECASE)
+        match = re.search(
+            r"\b(\d{1,2})\s*v\s*(\d{1,2})\b", text or "", re.IGNORECASE
+        )
 
-        if match and 1 <= int(match.group(1)) <= db.MAX_TEAM_SIZE:
+        if match and int(match.group(1)) >= 1:
             size = int(match.group(1))
 
             return size, f"{size}v{size}"
@@ -179,7 +181,7 @@ def roster_size(*texts: str) -> int | None:
             re.IGNORECASE,
         )
 
-        if match and 1 <= int(match.group(1)) <= db.MAX_TEAM_SIZE:
+        if match and int(match.group(1)) >= 1:
             return int(match.group(1))
 
     return None

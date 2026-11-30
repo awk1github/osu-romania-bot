@@ -23,7 +23,6 @@ from init_db import DATABASE_PATH, SCHEMA
 
 LOCAL_TIMEZONE = ZoneInfo("Europe/Bucharest")
 
-MAX_TEAM_SIZE = 8
 
 # Extra players allowed per team on top of the team size (substitutes).
 # National-team events carry bigger squads than the lobby size.
@@ -1450,12 +1449,10 @@ def _parse_rank_number(text: str) -> int:
 
 
 def check_team_size(size: int) -> int:
-    """A roster size (players in a team), 1 to MAX_TEAM_SIZE."""
+    """A roster size (players in a team): any number from 1 up."""
 
-    if not 1 <= size <= MAX_TEAM_SIZE:
-        raise TournamentInputError(
-            f"Team size must be between 1 and {MAX_TEAM_SIZE}."
-        )
+    if size < 1:
+        raise TournamentInputError("Team size must be at least 1.")
 
     return size
 
@@ -1519,10 +1516,8 @@ def parse_format(text: str) -> tuple[str, int]:
 
     team_size = int(match.group(1))
 
-    if not 1 <= team_size <= MAX_TEAM_SIZE:
-        raise TournamentInputError(
-            f"Team size must be between 1 and {MAX_TEAM_SIZE}."
-        )
+    if team_size < 1:
+        raise TournamentInputError("Team size must be at least 1.")
 
     return cleaned, team_size
 
