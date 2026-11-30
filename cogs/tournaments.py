@@ -23,6 +23,7 @@ from utils import tournament_sheet as sheet
 from utils import tournament_stats as stats
 from utils import tournament_wiki as wiki_data
 from utils import tournament_skill as skill
+from utils import tournament_submit as submit
 from utils import tournament_social as social
 from views.tournament import (
     FollowButton,
@@ -107,6 +108,23 @@ async def server_only(interaction: discord.Interaction) -> None:
 # CREATE MODAL
 # --------------------------------------------------
 
+def submit_rank_text(row: sqlite3.Row) -> str:
+    """A submission's rank range as the create form wants it."""
+
+    low, high = row["rank_min"], row["rank_max"]
+
+    if low is None and high is None:
+        return "any"
+
+    if high is None:
+        return f"{low}+"
+
+    if low is None:
+        return f"-{high}"
+
+    return f"{low}-{high}"
+
+
 class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
     name_input = discord.ui.TextInput(
         label="Tournament name",
@@ -151,6 +169,7 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
         beginner_friendly: bool,
         start_date: datetime | None,
         status: str,
+        submission: sqlite3.Row | None = None,
     ) -> None:
         super().__init__()
 
@@ -158,6 +177,35 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
         self.beginner_friendly = beginner_friendly
         self.start_date = start_date
         self.status = status
+        self.submission_id = submission["id"] if submission else None
+
+        # The fields are shared by every modal of this class, so every
+        # field is set each time: a suggestion's values must not show
+        # up in the next person's blank form.
+        links = (
+            [
+                value
+                for value in (
+                    submission["forum_url"],
+                    submission["sheet_url"],
+                    submission["signup_url"],
+                )
+                if value
+            ]
+            if submission
+            else []
+        )
+        self.name_input.default = submission["name"] if submission else None
+        self.format_input.default = (
+            submission["format"] if submission else None
+        )
+        self.rank_input.default = (
+            submit_rank_text(submission) if submission else "any"
+        )
+        self.deadline_input.default = (
+            submission["deadline"] if submission else None
+        )
+        self.links_input.default = "\n".join(links) or None
 
     async def on_submit(
         self,
@@ -384,6 +432,15 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
             )
 
         await self.cog.refresh_hubs(guild, targets)
+
+        if self.submission_id is not None:
+            await self.cog.finish_submission(
+                guild,
+                self.submission_id,
+                "approved",
+                member,
+                tournament_id=tournament_id,
+            )
 
         links = "\n".join(
             f"• {db.bracket_label(bracket)}: {message.jump_url}"
@@ -1415,6 +1472,306 @@ class SkillView(discord.ui.View):
         await self._swap(interaction, self.explain())
 
 
+# --------------------------------------------------
+# SUGGESTED TOURNAMENTS (review in the staff channel)
+# --------------------------------------------------
+
+STATUS_NAMES = {
+    "registration": "Registration open",
+    "ongoing": "Already ongoing",
+    "finished": "Already finished",
+}
+
+
+def submission_embed(
+    row: sqlite3.Row,
+    *,
+    note: str | None = None,
+) -> discord.Embed:
+    colors = {
+        "pending": discord.Color.blue(),
+        "approved": discord.Color.green(),
+        "rejected": discord.Color.red(),
+    }
+    embed = discord.Embed(
+        title=f"Suggested tournament: {row['name']}",
+        color=colors.get(row["state"], discord.Color.blue()),
+    )
+    embed.add_field(
+        name="Status",
+        value=STATUS_NAMES.get(row["status"], row["status"]),
+    )
+    embed.add_field(name="Format", value=row["format"] or "not found")
+    embed.add_field(
+        name="Rank range",
+        value=submit_rank_text(row) if (
+            row["rank_min"] is not None or row["rank_max"] is not None
+        ) else "any / not found",
+    )
+
+    if row["deadline"]:
+        embed.add_field(name="Registration deadline", value=row["deadline"])
+
+    links = [f"[Forum post]({row['forum_url']})"]
+
+    if row["sheet_url"]:
+        links.append(f"[Sheet]({row['sheet_url']})")
+
+    if row["signup_url"]:
+        links.append(f"[Signup / Discord]({row['signup_url']})")
+
+    embed.add_field(name="Links", value=" · ".join(links), inline=False)
+    embed.add_field(
+        name="Suggested by",
+        value=f"<@{row['submitted_by']}>",
+    )
+
+    if note:
+        embed.add_field(name="Decision", value=note, inline=False)
+
+    embed.set_footer(text=f"Suggestion #{row['id']}")
+
+    return embed
+
+
+def can_review(
+    member: discord.Member,
+    row: sqlite3.Row,
+) -> bool:
+    return member_can_manage(
+        member,
+        db.brackets_for_range(row["rank_min"], row["rank_max"]),
+    )
+
+
+class ApproveSubmission(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"tournament:sub:approve:(?P<id>[0-9]+)",
+):
+    def __init__(self, submission_id: int):
+        self.submission_id = submission_id
+
+        super().__init__(
+            discord.ui.Button(
+                label="Approve",
+                emoji="✅",
+                style=discord.ButtonStyle.success,
+                custom_id=f"tournament:sub:approve:{submission_id}",
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        guild, member = interaction.guild, interaction.user
+        row = submit.get_submission(self.submission_id)
+
+        if (
+            guild is None
+            or not isinstance(member, discord.Member)
+            or row is None
+            or row["guild_id"] != guild.id
+        ):
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Not Found", "I cannot find that suggestion."
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if row["state"] != "pending":
+            await interaction.response.send_message(
+                embed=EmbedFactory.info(
+                    "Already Decided",
+                    f"This suggestion was already {row['state']}.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if not can_review(member, row):
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "No Permission",
+                    "Only administrators and the staff of this "
+                    "tournament's rank range can decide this.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        cog = interaction.client.get_cog("Tournaments")
+
+        if row["status"] == "finished":
+            if not member.guild_permissions.administrator:
+                await interaction.response.send_message(
+                    embed=EmbedFactory.error(
+                        "Administrators Only",
+                        "Finished tournaments are imported from their "
+                        "sheet, which only administrators can do.",
+                    ),
+                    ephemeral=True,
+                )
+                return
+
+            ok = await cog.import_and_report(
+                interaction, guild, member, row["sheet_url"], row["name"]
+            )
+
+            if ok:
+                found = wiki_data.search(guild.id, row["name"], 5)
+                match = next(
+                    (
+                        item
+                        for item in found
+                        if db.normalize_name(item["name"])
+                        == db.normalize_name(row["name"])
+                    ),
+                    None,
+                )
+
+                if match is not None:
+                    with db.connect() as connection:
+                        connection.execute(
+                            "UPDATE tournaments SET forum_url = ? "
+                            "WHERE id = ? AND forum_url IS NULL",
+                            (row["forum_url"], match["id"]),
+                        )
+                        connection.commit()
+
+                await cog.finish_submission(
+                    guild,
+                    row["id"],
+                    "approved",
+                    member,
+                    tournament_id=match["id"] if match else None,
+                )
+
+            return
+
+        # Open or running: the reviewer checks what the bot guessed in
+        # the create form, then the tournament is posted as usual.
+        await interaction.response.send_modal(
+            CreateTournamentModal(
+                cog,
+                beginner_friendly=False,
+                start_date=None,
+                status=(
+                    "registration"
+                    if row["status"] == "registration"
+                    else "ongoing"
+                ),
+                submission=row,
+            )
+        )
+
+
+class RejectModal(discord.ui.Modal, title="Reject suggestion"):
+    reason = discord.ui.TextInput(
+        label="Reason (sent to the person who suggested it)",
+        style=discord.TextStyle.paragraph,
+        required=False,
+        max_length=300,
+    )
+
+    def __init__(self, submission_id: int) -> None:
+        super().__init__()
+        self.submission_id = submission_id
+        self.reason.default = None
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        guild, member = interaction.guild, interaction.user
+        row = submit.get_submission(self.submission_id)
+        cog = interaction.client.get_cog("Tournaments")
+
+        if (
+            guild is None
+            or not isinstance(member, discord.Member)
+            or row is None
+            or row["guild_id"] != guild.id
+            or row["state"] != "pending"
+            or not can_review(member, row)
+        ):
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Not Possible",
+                    "This suggestion was already decided, or you "
+                    "cannot decide it.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        await cog.finish_submission(
+            guild,
+            row["id"],
+            "rejected",
+            member,
+            reason=(self.reason.value or "").strip() or None,
+        )
+        await interaction.followup.send(
+            embed=EmbedFactory.success("Rejected", "Suggestion closed."),
+            ephemeral=True,
+        )
+
+
+class RejectSubmission(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"tournament:sub:reject:(?P<id>[0-9]+)",
+):
+    def __init__(self, submission_id: int):
+        self.submission_id = submission_id
+
+        super().__init__(
+            discord.ui.Button(
+                label="Reject",
+                emoji="✖️",
+                style=discord.ButtonStyle.danger,
+                custom_id=f"tournament:sub:reject:{submission_id}",
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        member = interaction.user
+        row = submit.get_submission(self.submission_id)
+
+        if (
+            row is None
+            or not isinstance(member, discord.Member)
+            or row["state"] != "pending"
+            or not can_review(member, row)
+        ):
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Not Possible",
+                    "This suggestion was already decided, or you "
+                    "cannot decide it.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.send_modal(
+            RejectModal(self.submission_id)
+        )
+
+
+def review_view(submission_id: int) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    view.add_item(ApproveSubmission(submission_id))
+    view.add_item(RejectSubmission(submission_id))
+
+    return view
+
+
 class Tournaments(commands.Cog):
     tournament = app_commands.Group(
         name="tournament",
@@ -1435,6 +1792,8 @@ class Tournaments(commands.Cog):
             UnfollowButton,
             LFTButton,
             LFTDoneButton,
+            ApproveSubmission,
+            RejectSubmission,
         )
 
         self.background_loop.start()
@@ -2388,6 +2747,31 @@ class Tournaments(commands.Cog):
             )
             return
 
+        await self.import_and_report(
+            interaction,
+            guild,
+            member,
+            sheet_url,
+            name,
+            bracket,
+            group_stage,
+        )
+
+    async def import_and_report(
+        self,
+        interaction: discord.Interaction,
+        guild: discord.Guild,
+        member: discord.Member,
+        sheet_url: str,
+        name: str,
+        bracket: str | None = None,
+        group_stage: bool = False,
+    ) -> bool:
+        """
+        Run an import for an administrator and tell them how it went.
+        True when it finished without an error.
+        """
+
         api_key = os.getenv("GOOGLE_API_KEY")
 
         if not api_key:
@@ -2400,7 +2784,7 @@ class Tournaments(commands.Cog):
                 ),
                 ephemeral=True,
             )
-            return
+            return False
 
         if self.import_lock.locked():
             await interaction.response.send_message(
@@ -2411,9 +2795,11 @@ class Tournaments(commands.Cog):
                 ),
                 ephemeral=True,
             )
-            return
+            return False
 
         await interaction.response.defer(ephemeral=True)
+
+        ok = False
 
         async with self.import_lock:
             try:
@@ -2426,6 +2812,7 @@ class Tournaments(commands.Cog):
                     bracket,
                     group_stage,
                 )
+                ok = True
             except importer.SheetImportError as error:
                 embed = EmbedFactory.error("Import Failed", str(error))
             except Exception as error:
@@ -2453,6 +2840,8 @@ class Tournaments(commands.Cog):
                         users=[member]
                     ),
                 )
+
+        return ok
 
     async def run_import(
         self,
@@ -3277,6 +3666,332 @@ class Tournaments(commands.Cog):
             embed=EmbedFactory.info(f"Match {ids[0]}", text),
             ephemeral=True,
         )
+
+    # --------------------------------------------------
+    # SUGGESTED TOURNAMENTS
+    # --------------------------------------------------
+
+    @tournament.command(
+        name="review-setup",
+        description="Choose where suggested tournaments are reviewed.",
+    )
+    @app_commands.describe(
+        channel="Staff channel where suggestions are posted.",
+        ping_role="Role to ping for each new suggestion (optional).",
+    )
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.checks.has_permissions(administrator=True)
+    async def review_setup(
+        self,
+        interaction: discord.Interaction,
+        channel: discord.TextChannel,
+        ping_role: discord.Role | None = None,
+    ) -> None:
+        guild = interaction.guild
+
+        if guild is None:
+            await server_only(interaction)
+            return
+
+        missing = missing_post_permissions(channel, guild)
+
+        if missing:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Missing Channel Permission",
+                    f"In {channel.mention} I am missing **{missing}**.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if ping_role is not None and ping_role.is_default():
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Invalid Role",
+                    "The `@everyone` role cannot be used here.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        submit.save_settings(
+            guild.id,
+            channel.id,
+            ping_role.id if ping_role else None,
+        )
+
+        await interaction.response.send_message(
+            embed=EmbedFactory.success(
+                "Review Channel Set",
+                f"Suggested tournaments will be posted in "
+                f"{channel.mention}"
+                + (f" and ping {ping_role.mention}." if ping_role else "."),
+            ),
+            ephemeral=True,
+        )
+
+    @tournament.command(
+        name="submit",
+        description="Suggest a tournament from its osu! forum post.",
+    )
+    @app_commands.describe(
+        forum_link="Link to the tournament's osu! forum post.",
+        sheet_link="Its Google Sheet (needed for a finished tournament).",
+        status="Is it open for registration, running or finished?",
+        deadline=(
+            "Registration deadline, DD.MM.YYYY HH:MM Romania time "
+            "(if the post does not make it clear)."
+        ),
+    )
+    @app_commands.choices(
+        status=[
+            app_commands.Choice(name=label, value=key)
+            for key, label in STATUS_NAMES.items()
+        ]
+    )
+    async def submit_tournament(
+        self,
+        interaction: discord.Interaction,
+        forum_link: str,
+        sheet_link: str | None = None,
+        status: str = "registration",
+        deadline: str | None = None,
+    ) -> None:
+        guild, member = interaction.guild, interaction.user
+
+        if guild is None or not isinstance(member, discord.Member):
+            await server_only(interaction)
+            return
+
+        async def refuse(title: str, text: str) -> None:
+            await interaction.followup.send(
+                embed=EmbedFactory.error(title, text), ephemeral=True
+            )
+
+        await interaction.response.defer(ephemeral=True)
+
+        settings = submit.get_settings(guild.id)
+        channel = (
+            guild.get_channel(settings["review_channel_id"])
+            if settings and settings["review_channel_id"]
+            else None
+        )
+
+        if not isinstance(channel, discord.TextChannel):
+            await refuse(
+                "Not Set Up",
+                "Suggestions are not set up on this server yet. Ask an "
+                "administrator to run `/tournament review-setup`.",
+            )
+            return
+
+        topic = submit.topic_id(forum_link)
+
+        if topic is None:
+            await refuse(
+                "Not A Forum Post",
+                "Give me the link of the tournament's post on the osu! "
+                "forum, like `https://osu.ppy.sh/community/forums/"
+                "topics/123456`.",
+            )
+            return
+
+        known = submit.existing_tournament(guild.id, topic)
+
+        if known:
+            await refuse(
+                "Already Added",
+                f"**{known}** is already in the tournament list.",
+            )
+            return
+
+        if submit.pending_topic(guild.id, topic):
+            await refuse(
+                "Already Suggested",
+                "Someone already suggested this one; staff will look "
+                "at it.",
+            )
+            return
+
+        if (
+            submit.pending_for(guild.id, member.id)
+            >= submit.MAX_PENDING_PER_USER
+        ):
+            await refuse(
+                "Too Many Suggestions",
+                f"You already have {submit.MAX_PENDING_PER_USER} "
+                "suggestions waiting. Wait for staff to decide them.",
+            )
+            return
+
+        try:
+            data = await OsuAPI.api_get(
+                f"forums/topics/{topic}", params={"limit": 1}
+            )
+        except Exception:
+            data = None
+
+        info = submit.parse_topic(data, topic)
+
+        if info is None:
+            await refuse(
+                "Could Not Read The Post",
+                "I could not read that forum post. It may be private or "
+                "deleted, or the osu! API is not answering. Try again "
+                "in a moment.",
+            )
+            return
+
+        try:
+            sheet_found, discord_link, signup_found = submit.sort_links(
+                info.links
+            )
+
+            if sheet_link:
+                _, sheet_given, _ = db.classify_links(sheet_link)
+
+                if sheet_given is None:
+                    raise db.TournamentInputError(
+                        "`sheet_link` must be a Google Sheets link."
+                    )
+
+                sheet_found = sheet_given
+
+            rank_min = rank_max = None
+
+            if info.rank_text:
+                rank_min, rank_max = db.parse_rank_range(info.rank_text)
+
+            if deadline:
+                db.parse_local_datetime(deadline)
+        except db.TournamentInputError as error:
+            await refuse("Check Your Input", str(error))
+            return
+
+        if status == "finished" and not sheet_found:
+            await refuse(
+                "Sheet Needed",
+                "A finished tournament is added from its Google Sheet. "
+                "Add `sheet_link`, or paste the sheet in the forum post "
+                "first.",
+            )
+            return
+
+        submission_id = submit.create_submission(
+            guild.id,
+            member.id,
+            topic=topic,
+            forum_url=f"https://osu.ppy.sh/community/forums/topics/{topic}",
+            sheet_url=sheet_found,
+            signup_url=signup_found or discord_link,
+            name=info.name[:100],
+            format_text=info.format_text,
+            rank_min=rank_min,
+            rank_max=rank_max,
+            deadline=(deadline or "").strip() or None,
+            status=status,
+        )
+        row = submit.get_submission(submission_id)
+
+        role = (
+            guild.get_role(settings["review_role_id"])
+            if settings["review_role_id"]
+            else None
+        )
+
+        try:
+            message = await channel.send(
+                content=role.mention if role else None,
+                embed=submission_embed(row),
+                view=review_view(submission_id),
+                allowed_mentions=(
+                    discord.AllowedMentions(roles=[role])
+                    if role
+                    else discord.AllowedMentions.none()
+                ),
+            )
+        except (discord.Forbidden, discord.HTTPException):
+            submit.delete_submission(submission_id)
+            await refuse(
+                "Could Not Send",
+                "I could not post in the review channel. Tell an "
+                "administrator.",
+            )
+            return
+
+        submit.set_review_message(
+            submission_id, message.channel.id, message.id
+        )
+
+        await interaction.followup.send(
+            embed=EmbedFactory.success(
+                "Suggestion Sent",
+                f"**{info.name}** is waiting for staff to approve it. "
+                "I will message you when they decide.",
+            ),
+            ephemeral=True,
+        )
+
+    async def finish_submission(
+        self,
+        guild: discord.Guild,
+        submission_id: int,
+        state: str,
+        decider: discord.Member,
+        *,
+        tournament_id: int | None = None,
+        reason: str | None = None,
+    ) -> None:
+        """Close a suggestion: update its review post and tell the author."""
+
+        if not submit.decide(
+            submission_id, state, decider.id, tournament_id, reason
+        ):
+            return
+
+        row = submit.get_submission(submission_id)
+
+        note = (
+            f"Approved by {decider.mention}"
+            + (f" as tournament **#{tournament_id}**." if tournament_id else ".")
+            if state == "approved"
+            else f"Rejected by {decider.mention}."
+            + (f"\n{reason}" if reason else "")
+        )
+
+        channel = guild.get_channel(row["review_channel_id"] or 0)
+
+        if isinstance(channel, discord.TextChannel) and row[
+            "review_message_id"
+        ]:
+            try:
+                message = await channel.fetch_message(
+                    row["review_message_id"]
+                )
+                await message.edit(
+                    content=None,
+                    embed=submission_embed(row, note=note),
+                    view=None,
+                )
+            except discord.HTTPException:
+                pass
+
+        author = guild.get_member(row["submitted_by"])
+
+        if author is not None:
+            text = (
+                f"Your suggestion **{row['name']}** was approved and is "
+                "now in the tournament list. Thank you!"
+                if state == "approved"
+                else f"Your suggestion **{row['name']}** was not added."
+                + (f"\nReason: {reason}" if reason else "")
+            )
+
+            try:
+                await author.send(text)
+            except discord.HTTPException:
+                pass
 
     # --------------------------------------------------
     # PROFILE

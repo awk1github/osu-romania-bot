@@ -303,6 +303,39 @@ CREATE TABLE IF NOT EXISTS tournament_match_scores (
 );
 
 -- Players who pressed "Follow" on a tournament and get DMs about it.
+-- Tournaments members suggest with /tournament submit; staff approve
+-- them in the review channel.
+CREATE TABLE IF NOT EXISTS tournament_submissions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    submitted_by INTEGER NOT NULL,
+    topic_id INTEGER,
+    forum_url TEXT NOT NULL,
+    sheet_url TEXT,
+    signup_url TEXT,
+    name TEXT NOT NULL,
+    format TEXT,
+    rank_min INTEGER,
+    rank_max INTEGER,
+    deadline TEXT,
+    -- 'registration', 'ongoing' or 'finished'
+    status TEXT NOT NULL DEFAULT 'registration',
+    -- 'pending', 'approved' or 'rejected'
+    state TEXT NOT NULL DEFAULT 'pending',
+    review_channel_id INTEGER,
+    review_message_id INTEGER,
+    tournament_id INTEGER,
+    decided_by INTEGER,
+    reason TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS tournament_settings (
+    guild_id INTEGER PRIMARY KEY,
+    review_channel_id INTEGER,
+    review_role_id INTEGER
+);
+
 CREATE TABLE IF NOT EXISTS tournament_follows (
     tournament_id INTEGER NOT NULL
         REFERENCES tournaments (id) ON DELETE CASCADE,
