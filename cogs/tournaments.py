@@ -962,12 +962,20 @@ def wiki_embed(page: wiki_data.Wiki) -> discord.Embed:
     return embed
 
 
+WIKI_PER_PAGE = 15
+
+
 def wiki_index_embed(
     entries: list,
+    page: int = 0,
 ) -> discord.Embed:
+    pages = max(1, -(-len(entries) // WIKI_PER_PAGE))
+    page = min(max(page, 0), pages - 1)
     lines = []
 
-    for row, winner in entries:
+    for row, winner in entries[
+        page * WIKI_PER_PAGE : (page + 1) * WIKI_PER_PAGE
+    ]:
         parts = [f"**{row['name']}**"]
         when = row["start_date"] or row["registration_deadline"]
 
@@ -990,11 +998,51 @@ def wiki_index_embed(
         color=discord.Color.gold(),
     )
     embed.set_footer(
-        text="Open one with /tournament-wiki and pick its name."
+        text=f"Page {page + 1}/{pages} · {len(entries)} tournaments · "
+        "Open one with /tournament-wiki and pick its name."
     )
 
     return embed
 
+
+class WikiIndexView(discord.ui.View):
+    """Pages of the wiki's list of tournaments."""
+
+    def __init__(self, entries: list) -> None:
+        super().__init__(timeout=300)
+        self.entries = entries
+        self.page = 0
+        self.pages = max(1, -(-len(entries) // WIKI_PER_PAGE))
+        self._sync()
+
+    def _sync(self) -> None:
+        self.first.disabled = self.previous.disabled = self.page <= 0
+        self.last.disabled = self.next.disabled = (
+            self.page >= self.pages - 1
+        )
+
+    async def _show(self, interaction: discord.Interaction, page: int):
+        self.page = min(max(page, 0), self.pages - 1)
+        self._sync()
+        await interaction.response.edit_message(
+            embed=wiki_index_embed(self.entries, self.page), view=self
+        )
+
+    @discord.ui.button(label="⏮", style=discord.ButtonStyle.secondary)
+    async def first(self, interaction, button) -> None:
+        await self._show(interaction, 0)
+
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary)
+    async def previous(self, interaction, button) -> None:
+        await self._show(interaction, self.page - 1)
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary)
+    async def next(self, interaction, button) -> None:
+        await self._show(interaction, self.page + 1)
+
+    @discord.ui.button(label="⏭", style=discord.ButtonStyle.secondary)
+    async def last(self, interaction, button) -> None:
+        await self._show(interaction, self.pages - 1)
 
 
 async def resolve_romanian_names(
@@ -1192,6 +1240,179 @@ class LeaderboardView(discord.ui.View):
     @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary)
     async def next(self, interaction, button) -> None:
         await self._turn(interaction, 1)
+
+
+class SkillView(discord.ui.View):
+    """/tournament-skill: overview, best scores and how it works."""
+
+    def __init__(self, username, osu_id, everyone, info) -> None:
+        super().__init__(timeout=600)
+        self.username = username
+        self.osu_id = osu_id
+        self.everyone = everyone
+        self.info = info
+        self.rating = info.rating
+        self._titles: dict[int, str] = {}
+
+    def _title(self) -> str:
+        return f"Skill Rating — {self.username}"
+
+    def overview(self) -> discord.Embed:
+        rating, info = self.rating, self.info
+        lines = [
+            f"# {rating.tier}",
+            f"Rating **{skill.rating_text(rating)}** "
+            f"(± {info.margin}) · average player **{skill.CENTER}**.",
+            f"**{rating.scores}** scores on **{info.maps}** maps in "
+            f"**{info.tournaments}** tournaments.",
+            f"Average rating of the players they were up against: "
+            f"**{info.field_rating}**.",
+        ]
+
+        if info.percentile is not None:
+            lines.append(
+                f"Above **{info.percentile:.0f}%** of the players with "
+                f"{skill.PROVISIONAL_BELOW}+ scores."
+            )
+
+        if info.next_tier and not rating.provisional:
+            lines.append(
+                f"**{info.points_to_next}** points to {info.next_tier}."
+            )
+
+        if rating.provisional:
+            lines.append(
+                f"\\* An estimate: players are Unranked until "
+                f"**{skill.PROVISIONAL_BELOW}** scores, and the rating "
+                "stays near the average and can change a lot until "
+                "there is more data."
+            )
+
+        mods = sorted(
+            (item for item in rating.mods.items() if item[1][0] >= 3),
+            key=lambda item: -item[1][1],
+        )
+
+        if mods:
+            lines += ["", "**Compared to their own level, by mod**"]
+            lines += [
+                f"`{bucket:>4}` {change:+.1f}% ({count} scores)"
+                for bucket, (count, change) in mods[:8]
+            ]
+
+        return EmbedFactory.info(self._title(), "\n".join(lines))
+
+    async def best(self) -> discord.Embed:
+        scores = await asyncio.to_thread(
+            skill.best_scores, self.everyone, self.osu_id, 5
+        )
+
+        if not scores:
+            return EmbedFactory.info(self._title(), "No scores yet.")
+
+        lines = []
+
+        for index, item in enumerate(scores, start=1):
+            if item.beatmap_id not in self._titles:
+                try:
+                    data = await OsuAPI.get_beatmap(item.beatmap_id)
+                except Exception:
+                    data = None
+
+                if data:
+                    mapset = data.get("beatmapset") or {}
+                    self._titles[item.beatmap_id] = (
+                        f"{mapset.get('artist', '?')} - "
+                        f"{mapset.get('title', '?')} "
+                        f"[{data.get('version', '?')}]"
+                    )
+                else:
+                    self._titles[item.beatmap_id] = (
+                        f"Beatmap {item.beatmap_id}"
+                    )
+
+            where = await asyncio.to_thread(
+                skill.score_context,
+                self.osu_id,
+                item.beatmap_id,
+                item.score,
+            )
+            lines.append(
+                f"**{index}.** "
+                f"[{self._titles[item.beatmap_id][:70]}]"
+                f"(https://osu.ppy.sh/b/{item.beatmap_id}) "
+                f"`{item.bucket}`\n"
+                f"{item.score:,} · **{item.above_expected:+.0f}%** vs "
+                f"their rating · {item.above_typical:+.0f}% vs the typical "
+                f"score · #{item.place} of {item.field}"
+                + (f"\n*{where}*" if where else "")
+            )
+
+        lines += [
+            "",
+            "Ranked by how far each score beat what their rating "
+            "predicts on that map and mod, not by raw score.",
+        ]
+
+        return EmbedFactory.info(
+            f"Best Performances — {self.username}", "\n".join(lines)
+        )
+
+    def explain(self) -> discord.Embed:
+        info = self.info
+
+        text = (
+            "**What a score is compared with**\n"
+            "Every score ever stored on the same beatmap with the same "
+            "mods, from any tournament. A map needs at least "
+            f"{skill.MIN_PLAYERS_PER_MAP} different players to count. "
+            "Failed scores and extra mods like NF are ignored, and only a "
+            "player's best score on a map is used.\n\n"
+            "**Strong fields count for more**\n"
+            "Map difficulty and player skill are worked out together. A "
+            "map only strong players were given has a high typical score, "
+            "so a good score there is not inflated, and beating a strong "
+            "field moves your rating more than beating a weak one.\n\n"
+            "**Few scores stay near average**\n"
+            "A new player's rating is pulled towards "
+            f"{skill.CENTER}, as if {skill.PRIOR_SCORES:.0f} average "
+            f"scores were added. Under {skill.PROVISIONAL_BELOW} scores "
+            "they are Unranked and shown with a `*`.\n\n"
+            "**The scale**\n"
+            f"{skill.CENTER} is the average player and "
+            f"{skill.SPREAD} points is one standard deviation. Tiers are "
+            "fixed steps: Bronze under 900, Silver 900, Gold 1000, "
+            "Platinum 1100, Diamond 1200, Master 1300, Grandmaster 1400.\n\n"
+            "**Your numbers**\n"
+            f"Rating {skill.rating_text(self.rating)} ± {info.margin}: the "
+            "true value is within that range about two times out of "
+            "three, and the range shrinks with more scores. The mod lines "
+            "show where a player is better or worse than their own level, "
+            "not how they compare with others."
+        )
+
+        return EmbedFactory.info("How the Skill Rating Works", text)
+
+    async def _swap(self, interaction, embed_or_coro) -> None:
+        await interaction.response.defer()
+        embed = (
+            await embed_or_coro
+            if asyncio.iscoroutine(embed_or_coro)
+            else embed_or_coro
+        )
+        await interaction.edit_original_response(embed=embed, view=self)
+
+    @discord.ui.button(label="Overview", style=discord.ButtonStyle.primary)
+    async def show_overview(self, interaction, button) -> None:
+        await self._swap(interaction, self.overview())
+
+    @discord.ui.button(label="Best scores", style=discord.ButtonStyle.secondary)
+    async def show_best(self, interaction, button) -> None:
+        await self._swap(interaction, self.best())
+
+    @discord.ui.button(label="How it works", style=discord.ButtonStyle.secondary)
+    async def show_explain(self, interaction, button) -> None:
+        await self._swap(interaction, self.explain())
 
 
 class Tournaments(commands.Cog):
@@ -3187,41 +3408,11 @@ class Tournaments(commands.Cog):
             )
             return
 
-        lines = [
-            f"# {rating.tier}",
-            f"Rating **{skill.rating_text(rating)}** · average player "
-            f"**{skill.CENTER}** · based on **{rating.scores}** scores.",
-        ]
-
-        if rating.provisional:
-            lines.append(
-                f"\\* An estimate: players are Unranked until "
-                f"**{skill.PROVISIONAL_BELOW}** scores, and the rating "
-                "stays near the average and can change a lot until "
-                "there is more data."
-            )
-
-        mods = sorted(
-            (item for item in rating.mods.items() if item[1][0] >= 3),
-            key=lambda item: -item[1][1],
+        info = await asyncio.to_thread(skill.details, everyone, osu_id)
+        view = SkillView(username, osu_id, everyone, info)
+        await interaction.followup.send(
+            embed=view.overview(), view=view
         )
-
-        if mods:
-            lines += ["", "**Compared to their own level, by mod**"]
-            lines += [
-                f"`{bucket:>4}` {change:+.1f}% ({count} scores)"
-                for bucket, (count, change) in mods[:8]
-            ]
-
-        lines += [
-            "",
-            "Scores are compared with everyone who played the same map "
-            "with the same mods, in any tournament, and strong fields "
-            "count for more than weak ones.",
-        ]
-
-        embed = EmbedFactory.info(f"Skill Rating — {username}", "\n".join(lines))
-        await interaction.followup.send(embed=embed)
 
     @app_commands.command(
         name="tournament-leaderboard",
@@ -3271,8 +3462,11 @@ class Tournaments(commands.Cog):
             return
 
         if tournament is None:
+            entries = wiki_data.index(guild.id, limit=500)
             await interaction.response.send_message(
-                embed=wiki_index_embed(wiki_data.index(guild.id)),
+                embed=wiki_index_embed(entries),
+                view=WikiIndexView(entries) if len(entries) > WIKI_PER_PAGE
+                else discord.utils.MISSING,
             )
             return
 

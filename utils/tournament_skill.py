@@ -112,6 +112,14 @@ class Ratings:
     by_player: dict[int, Rating]
     scores_used: int
     maps_used: int
+    # What the fit was made of, for explaining a rating.
+    levels: dict[tuple[int, str], float] = field(default_factory=dict)
+    maps: dict[tuple[int, str], dict[int, float]] = field(
+        default_factory=dict
+    )
+    mean: float = 0.0
+    spread: float = 1.0
+    noise: float = 0.1
 
     def get(self, osu_id: int) -> Rating | None:
         return self.by_player.get(osu_id)
@@ -220,7 +228,22 @@ def fit(
             mods=per_mod,
         )
 
-    return Ratings(by_player, sum(count.values()), len(maps))
+    squares = [
+        (value - level[index] - skill[osu_id]) ** 2
+        for index, (_, players) in enumerate(maps)
+        for osu_id, value in players.items()
+    ]
+
+    return Ratings(
+        by_player,
+        sum(count.values()),
+        len(maps),
+        levels={key: level[i] for i, (key, _) in enumerate(maps)},
+        maps={key: players for key, players in maps},
+        mean=mean,
+        spread=spread,
+        noise=math.sqrt(sum(squares) / max(1, len(squares))),
+    )
 
 
 # --------------------------------------------------
@@ -324,3 +347,171 @@ def leaderboard() -> list[tuple[int, str, Rating]]:
         (place, username, rating)
         for place, (username, rating) in enumerate(rows, start=1)
     ]
+
+
+# --------------------------------------------------
+# EXPLAINING A RATING
+# --------------------------------------------------
+
+@dataclass(slots=True)
+class BestScore:
+    beatmap_id: int
+    bucket: str
+    score: int
+    # % above what the player's rating predicts on this map
+    above_expected: float
+    # % above the typical score on this map
+    above_typical: float
+    place: int
+    field: int
+
+
+def best_scores(
+    all_ratings: Ratings,
+    osu_id: int,
+    limit: int = 5,
+) -> list[BestScore]:
+    """The scores that beat the player's own rating by the most."""
+
+    rating = all_ratings.get(osu_id)
+
+    if rating is None:
+        return []
+
+    found = []
+
+    for key, players in all_ratings.maps.items():
+        if osu_id not in players:
+            continue
+
+        value = players[osu_id]
+        level = all_ratings.levels[key]
+        place = 1 + sum(1 for v in players.values() if v > value)
+
+        found.append(
+            BestScore(
+                beatmap_id=key[0],
+                bucket=key[1],
+                score=round(math.exp(value)),
+                above_expected=(math.exp(value - level - rating.skill) - 1)
+                * 100,
+                above_typical=(math.exp(value - level) - 1) * 100,
+                place=place,
+                field=len(players),
+            )
+        )
+
+    found.sort(key=lambda item: -item.above_expected)
+
+    return found[:limit]
+
+
+@dataclass(slots=True)
+class Details:
+    rating: Rating
+    maps: int
+    tournaments: int
+    # +/- on the rating: about two out of three times the true value
+    # is within this.
+    margin: int
+    # Average rating of the others on the maps this player played.
+    field_rating: int
+    # Share of the rated players (30+ scores) this player is above.
+    percentile: float | None
+    next_tier: str | None
+    points_to_next: int | None
+
+
+def details(all_ratings: Ratings, osu_id: int) -> Details | None:
+    rating = all_ratings.get(osu_id)
+
+    if rating is None:
+        return None
+
+    mine = [
+        (key, players)
+        for key, players in all_ratings.maps.items()
+        if osu_id in players
+    ]
+
+    others = [
+        all_ratings.by_player[o].skill
+        for _, players in mine
+        for o in players
+        if o != osu_id and o in all_ratings.by_player
+    ]
+    field = (
+        sum(others) / len(others) if others else all_ratings.mean
+    )
+    field_rating = round(
+        CENTER + SPREAD * (field - all_ratings.mean) / all_ratings.spread
+    )
+
+    # One score tells about noise (sd) log units; skill is a shrunk mean.
+    n = rating.scores
+    sd = all_ratings.noise * math.sqrt(n) / (n + PRIOR_SCORES)
+    margin = round(SPREAD * sd / all_ratings.spread)
+
+    established = sorted(
+        r.rating
+        for r in all_ratings.by_player.values()
+        if not r.provisional
+    )
+    percentile = None
+
+    if len(established) >= 5 and not rating.provisional:
+        below = sum(1 for value in established if value < rating.rating)
+        percentile = 100 * below / len(established)
+
+    next_tier = points = None
+
+    for floor, name in sorted(TIERS):
+        if rating.rating < floor:
+            next_tier, points = name, floor - rating.rating
+            break
+
+    return Details(
+        rating=rating,
+        maps=len(mine),
+        tournaments=tournaments_played(osu_id),
+        margin=margin,
+        field_rating=field_rating,
+        percentile=percentile,
+        next_tier=next_tier,
+        points_to_next=points,
+    )
+
+
+def tournaments_played(osu_id: int) -> int:
+    with db.connect() as conn:
+        row = conn.execute(
+            """
+            SELECT COUNT(DISTINCT m.tournament_id) AS n
+            FROM tournament_match_scores s
+            JOIN tournament_matches m ON m.id = s.match_id
+            WHERE s.osu_id = ?
+            """,
+            (osu_id,),
+        ).fetchone()
+
+    return int(row["n"] or 0)
+
+
+def score_context(osu_id: int, beatmap_id: int, score: int) -> str | None:
+    """Name of the tournament a score was set in."""
+
+    with db.connect() as conn:
+        row = conn.execute(
+            """
+            SELECT t.name, m.stage
+            FROM tournament_match_scores s
+            JOIN tournament_matches m ON m.id = s.match_id
+            JOIN tournaments t ON t.id = m.tournament_id
+            WHERE s.osu_id = ? AND s.beatmap_id = ? AND s.score >= ?
+            ORDER BY s.score
+            LIMIT 1
+            """,
+            (osu_id, beatmap_id, score - 1),
+        ).fetchone()
+
+    return row["name"] if row else None
