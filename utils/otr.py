@@ -190,11 +190,15 @@ class OtrClient:
         if not matches:
             return 0
 
-        has_games = any(m.get("games") for m in matches)
+        has_scores = any(
+            game.get("scores")
+            for match in matches
+            for game in (match.get("games") or [])
+        )
 
         # Scores only name o!TR player ids: without a player list
         # nobody can be matched to an osu! account.
-        if has_games and _players_of(detail):
+        if has_scores and _players_of(detail):
             return 0
 
         fetched = 0
