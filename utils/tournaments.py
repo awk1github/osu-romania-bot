@@ -527,6 +527,395 @@ def get_posts(tournament_id: int) -> list[sqlite3.Row]:
         ).fetchall()
 
 
+def get_post(tournament_id: int, bracket: str) -> sqlite3.Row | None:
+    with connect() as connection:
+        return connection.execute(
+            """
+            SELECT *
+            FROM tournament_posts
+            WHERE tournament_id = ? AND bracket = ?
+            """,
+            (tournament_id, bracket),
+        ).fetchone()
+
+
+# ---- follows -----------------------------------------------------------
+
+def follow(tournament_id: int, discord_id: int) -> bool:
+    """Start following. Returns False if already following."""
+
+    with connect() as connection:
+        cursor = connection.execute(
+            """
+            INSERT OR IGNORE INTO tournament_follows (
+                tournament_id,
+                discord_id
+            )
+            VALUES (?, ?)
+            """,
+            (tournament_id, discord_id),
+        )
+        connection.commit()
+        return cursor.rowcount > 0
+
+
+def unfollow(tournament_id: int, discord_id: int) -> bool:
+    """Stop following. Returns False if they were not following."""
+
+    with connect() as connection:
+        cursor = connection.execute(
+            """
+            DELETE FROM tournament_follows
+            WHERE tournament_id = ? AND discord_id = ?
+            """,
+            (tournament_id, discord_id),
+        )
+        connection.commit()
+        return cursor.rowcount > 0
+
+
+def is_following(tournament_id: int, discord_id: int) -> bool:
+    with connect() as connection:
+        return (
+            connection.execute(
+                """
+                SELECT 1
+                FROM tournament_follows
+                WHERE tournament_id = ? AND discord_id = ?
+                """,
+                (tournament_id, discord_id),
+            ).fetchone()
+            is not None
+        )
+
+
+def get_followers(tournament_id: int) -> list[int]:
+    with connect() as connection:
+        return [
+            row["discord_id"]
+            for row in connection.execute(
+                """
+                SELECT discord_id
+                FROM tournament_follows
+                WHERE tournament_id = ?
+                ORDER BY created_at, discord_id
+                """,
+                (tournament_id,),
+            )
+        ]
+
+
+def followed_tournaments(
+    guild_id: int,
+    discord_id: int,
+) -> list[sqlite3.Row]:
+    """Active tournaments a user follows, soonest deadline first."""
+
+    with connect() as connection:
+        return connection.execute(
+            """
+            SELECT t.*
+            FROM tournaments t
+            JOIN tournament_follows f ON f.tournament_id = t.id
+            WHERE f.discord_id = ?
+              AND t.guild_id = ?
+              AND t.status IN ('registration', 'ongoing')
+            ORDER BY t.registration_deadline, t.id
+            """,
+            (discord_id, guild_id),
+        ).fetchall()
+
+
+# ---- looking for team --------------------------------------------------
+
+def get_linked_account(discord_id: int) -> sqlite3.Row | None:
+    """The osu! account a Discord user linked with /link."""
+
+    with connect() as connection:
+        return connection.execute(
+            """
+            SELECT *
+            FROM osu_accounts
+            WHERE discord_id = ?
+            """,
+            (discord_id,),
+        ).fetchone()
+
+
+def create_lft(
+    tournament_id: int,
+    bracket: str,
+    discord_id: int,
+    osu_id: int,
+) -> int | None:
+    """
+    Reserve an open LFT slot. Returns the new id, or None if the
+    user already has an open LFT post for this tournament.
+    """
+
+    with connect() as connection:
+        try:
+            cursor = connection.execute(
+                """
+                INSERT INTO tournament_lft (
+                    tournament_id,
+                    bracket,
+                    discord_id,
+                    osu_id
+                )
+                VALUES (?, ?, ?, ?)
+                """,
+                (tournament_id, bracket, discord_id, osu_id),
+            )
+        except sqlite3.IntegrityError:
+            return None
+
+        connection.commit()
+        return int(cursor.lastrowid)
+
+
+def get_lft(lft_id: int) -> sqlite3.Row | None:
+    with connect() as connection:
+        return connection.execute(
+            "SELECT * FROM tournament_lft WHERE id = ?",
+            (lft_id,),
+        ).fetchone()
+
+
+def get_open_lft(
+    tournament_id: int,
+    discord_id: int,
+) -> sqlite3.Row | None:
+    with connect() as connection:
+        return connection.execute(
+            """
+            SELECT *
+            FROM tournament_lft
+            WHERE tournament_id = ?
+              AND discord_id = ?
+              AND status = 'open'
+            """,
+            (tournament_id, discord_id),
+        ).fetchone()
+
+
+def set_lft_message(
+    lft_id: int,
+    channel_id: int,
+    message_id: int,
+) -> None:
+    with connect() as connection:
+        connection.execute(
+            """
+            UPDATE tournament_lft
+            SET channel_id = ?, message_id = ?
+            WHERE id = ?
+            """,
+            (channel_id, message_id, lft_id),
+        )
+        connection.commit()
+
+
+def set_lft_status(lft_id: int, status: str) -> None:
+    if status not in ("open", "found", "expired"):
+        raise ValueError(f"Unknown LFT status: {status}")
+
+    with connect() as connection:
+        connection.execute(
+            "UPDATE tournament_lft SET status = ? WHERE id = ?",
+            (status, lft_id),
+        )
+        connection.commit()
+
+
+def delete_lft(lft_id: int) -> None:
+    with connect() as connection:
+        connection.execute(
+            "DELETE FROM tournament_lft WHERE id = ?",
+            (lft_id,),
+        )
+        connection.commit()
+
+
+def lft_to_expire() -> list[sqlite3.Row]:
+    """
+    Open LFT posts whose tournament no longer accepts
+    registrations (started, finished, cancelled or past deadline).
+    """
+
+    now = datetime.now(timezone.utc).isoformat()
+
+    with connect() as connection:
+        return connection.execute(
+            """
+            SELECT l.*
+            FROM tournament_lft l
+            JOIN tournaments t ON t.id = l.tournament_id
+            WHERE l.status = 'open'
+              AND (
+                  t.status != 'registration'
+                  OR t.registration_deadline < ?
+              )
+            """,
+            (now,),
+        ).fetchall()
+
+
+def open_lft_for_tournament(tournament_id: int) -> list[sqlite3.Row]:
+    with connect() as connection:
+        return connection.execute(
+            """
+            SELECT *
+            FROM tournament_lft
+            WHERE tournament_id = ? AND status = 'open'
+            """,
+            (tournament_id,),
+        ).fetchall()
+
+
+# ---- reminders ---------------------------------------------------------
+
+def _parse_utc(text: str | None) -> datetime | None:
+    if not text:
+        return None
+
+    try:
+        value = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+
+    return value.astimezone(timezone.utc)
+
+
+def reminder_kind(row: Any, now: datetime) -> str | None:
+    """
+    Which deadline reminder is due for a tournament: '24h', '1h' or
+    None.
+
+    Only tournaments in registration are reminded. The 1 hour reminder
+    wins when both windows have been reached. A tournament that was
+    created less than 24 hours before its deadline never gets the
+    24 hour reminder (it would fire right after the announcement).
+    """
+
+    if row["status"] != "registration":
+        return None
+
+    deadline = _parse_utc(row["registration_deadline"])
+
+    if deadline is None:
+        return None
+
+    remaining = (deadline - now).total_seconds()
+
+    if remaining <= 0:
+        return None
+
+    if remaining <= 3600:
+        return None if row["reminded_1h"] else "1h"
+
+    if remaining <= 86400 and not row["reminded_24h"]:
+        created = _parse_utc(row["created_at"])
+
+        if created is not None and (
+            (deadline - created).total_seconds() <= 86400
+        ):
+            return None
+
+        return "24h"
+
+    return None
+
+
+def due_reminders(
+    now: datetime | None = None,
+) -> list[tuple[sqlite3.Row, str]]:
+    now = now or datetime.now(timezone.utc)
+
+    with connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT *
+            FROM tournaments
+            WHERE status = 'registration'
+            """
+        ).fetchall()
+
+    due = []
+
+    for row in rows:
+        kind = reminder_kind(row, now)
+
+        if kind:
+            due.append((row, kind))
+
+    return due
+
+
+def mark_reminded(tournament_id: int, kind: str) -> None:
+    """Record a reminder as sent (the 1h reminder also covers 24h)."""
+
+    if kind not in ("24h", "1h"):
+        raise ValueError(f"Unknown reminder: {kind}")
+
+    column = "reminded_1h" if kind == "1h" else "reminded_24h"
+
+    with connect() as connection:
+        if kind == "1h":
+            connection.execute(
+                """
+                UPDATE tournaments
+                SET reminded_1h = 1, reminded_24h = 1
+                WHERE id = ?
+                """,
+                (tournament_id,),
+            )
+        else:
+            connection.execute(
+                f"UPDATE tournaments SET {column} = 1 WHERE id = ?",
+                (tournament_id,),
+            )
+
+        connection.commit()
+
+
+def diff_lineups(
+    before: Iterable[Any],
+    after: Iterable[Any],
+) -> dict[str, list[str]]:
+    """
+    Compare two lineups (anything with osu_id, osu_username and
+    team_name). Returns usernames under 'added', 'removed' and
+    'moved' (same player, different team).
+    """
+
+    old = {entry["osu_id"]: entry for entry in before}
+    new = {entry["osu_id"]: entry for entry in after}
+
+    added = [
+        new[osu_id]["osu_username"]
+        for osu_id in new
+        if osu_id not in old
+    ]
+    removed = [
+        old[osu_id]["osu_username"]
+        for osu_id in old
+        if osu_id not in new
+    ]
+    moved = [
+        f"{new[osu_id]['osu_username']} → {new[osu_id]['team_name']}"
+        for osu_id in new
+        if osu_id in old
+        and (old[osu_id]["team_name"] or "")
+        != (new[osu_id]["team_name"] or "")
+    ]
+
+    return {"added": added, "removed": removed, "moved": moved}
+
+
 # ---- hub board ---------------------------------------------------------
 
 @dataclass(slots=True)

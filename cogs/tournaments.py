@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
 from utils import tournaments as db
@@ -13,6 +13,15 @@ from utils.osu_api import OsuAPI
 from utils.tournament_embed import (
     build_hub_embed,
     build_tournament_embed,
+    discord_timestamp,
+)
+from utils import tournament_social as social
+from views.tournament import (
+    FollowButton,
+    LFTButton,
+    LFTDoneButton,
+    UnfollowButton,
+    build_post_view,
 )
 
 load_dotenv()
@@ -328,6 +337,7 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
                 message = await channel.send(
                     content=role.mention if role else None,
                     embed=embed,
+                    view=build_post_view(row, bracket),
                     allowed_mentions=(
                         discord.AllowedMentions(roles=[role])
                         if role
@@ -522,6 +532,8 @@ class LineupModal(discord.ui.Modal, title="Edit lineup"):
 
             return
 
+        before = db.get_entries(self.tournament_id)
+
         db.replace_lineup(self.tournament_id, entries)
 
         updated, failed = await self.cog.refresh_posts(guild, row)
@@ -530,6 +542,20 @@ class LineupModal(discord.ui.Modal, title="Edit lineup"):
         saved = db.get_entries(self.tournament_id)
         count, _, _ = db.lineup_display(saved, self.team_size)
         noun = "players" if self.team_size == 1 else "teams"
+
+        change = social.lineup_change_embed(
+            row,
+            db.diff_lineups(before, saved),
+            count,
+            noun,
+        )
+
+        if change is not None and row["status"] in db.ACTIVE_STATUSES:
+            social.notify_followers(
+                self.cog.bot,
+                self.tournament_id,
+                change,
+            )
 
         note = f"Updated **{updated}** announcement post(s)."
 
@@ -592,6 +618,40 @@ class Tournaments(commands.Cog):
         self.bot = bot
         db.ensure_tables()
 
+    async def cog_load(self) -> None:
+        # Buttons survive restarts: Discord sends the click, and the
+        # custom_id tells us which tournament it belongs to.
+        self.bot.add_dynamic_items(
+            FollowButton,
+            UnfollowButton,
+            LFTButton,
+            LFTDoneButton,
+        )
+
+        self.background_loop.start()
+
+    async def cog_unload(self) -> None:
+        self.background_loop.cancel()
+
+    @tasks.loop(seconds=60)
+    async def background_loop(self) -> None:
+        """Deadline reminders and expiring old LFT posts."""
+
+        try:
+            await social.run_reminders(self.bot)
+            await social.expire_lft(self.bot)
+
+        except Exception as error:
+            # One bad pass must not stop the loop.
+            print(
+                "[TOURNAMENTS] Background loop error: "
+                f"{type(error).__name__}: {error}"
+            )
+
+    @background_loop.before_loop
+    async def before_background_loop(self) -> None:
+        await self.bot.wait_until_ready()
+
     # --------------------------------------------------
     # SHARED
     # --------------------------------------------------
@@ -625,7 +685,10 @@ class Tournaments(commands.Cog):
             try:
                 await channel.get_partial_message(
                     post["message_id"]
-                ).edit(embed=embed)
+                ).edit(
+                    embed=embed,
+                    view=build_post_view(row, post["bracket"]),
+                )
                 updated += 1
 
             except (
@@ -636,6 +699,22 @@ class Tournaments(commands.Cog):
                 failed += 1
 
         return updated, failed
+
+    async def after_status_change(
+        self,
+        row: sqlite3.Row,
+        status: str,
+    ) -> None:
+        """DM followers and close LFT posts after a status change."""
+
+        social.notify_followers(
+            self.bot,
+            row["id"],
+            social.status_change_embed(row, status),
+        )
+
+        if status != "registration":
+            await social.expire_lft(self.bot)
 
     async def refresh_hubs(
         self,
@@ -1152,6 +1231,7 @@ class Tournaments(commands.Cog):
             db.get_tournament(tournament_id, guild.id),
         )
         await self.refresh_hubs(guild, tournament_brackets(row))
+        await self.after_status_change(row, "cancelled")
 
         note = f"Updated **{updated}** announcement post(s)."
 
@@ -1235,6 +1315,7 @@ class Tournaments(commands.Cog):
             db.get_tournament(tournament_id, guild.id),
         )
         await self.refresh_hubs(guild, tournament_brackets(row))
+        await self.after_status_change(row, status)
 
         note = f"Updated **{updated}** announcement post(s)."
 
@@ -1257,6 +1338,193 @@ class Tournaments(commands.Cog):
     @lineup.autocomplete("tournament_id")
     @change_status.autocomplete("tournament_id")
     async def tournament_id_autocomplete(
+        self,
+        interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[int]]:
+        return await self.tournament_autocomplete(
+            interaction,
+            current,
+        )
+
+    # --------------------------------------------------
+    # NOTIFY / FOLLOWING / REFRESH
+    # --------------------------------------------------
+
+    @tournament.command(
+        name="notify",
+        description="DM everyone following a tournament (stream, results, news).",
+    )
+    @app_commands.describe(
+        tournament_id="Pick the tournament from the list.",
+        kind="What kind of update this is.",
+        message="What you want to tell the followers.",
+        link="Optional link (stream, match, sheet...).",
+    )
+    @app_commands.choices(
+        kind=[
+            app_commands.Choice(name="Stream", value="stream"),
+            app_commands.Choice(
+                name="Qualifier results",
+                value="qualifier",
+            ),
+            app_commands.Choice(name="Match result", value="match"),
+            app_commands.Choice(name="News", value="news"),
+        ]
+    )
+    async def notify(
+        self,
+        interaction: discord.Interaction,
+        tournament_id: int,
+        kind: str,
+        message: app_commands.Range[str, 1, 1500],
+        link: str | None = None,
+    ) -> None:
+        row = await self.load_manageable(interaction, tournament_id)
+
+        if row is None:
+            return
+
+        if row["status"] not in db.ACTIVE_STATUSES:
+            await interaction.response.send_message(
+                embed=EmbedFactory.warning(
+                    "Tournament Not Active",
+                    "Updates can only be sent for tournaments in "
+                    "registration or ongoing.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        link = (link or "").strip() or None
+
+        if link and (
+            len(link) > 300
+            or not link.startswith(("http://", "https://"))
+        ):
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Invalid Link",
+                    "The link must start with `http://` or "
+                    "`https://` (max 300 characters).",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        followers = len(db.get_followers(tournament_id))
+
+        social.notify_followers(
+            self.bot,
+            tournament_id,
+            social.staff_update_embed(row, kind, message, link),
+        )
+
+        await interaction.response.send_message(
+            embed=EmbedFactory.success(
+                "Update Sent",
+                f"Sending to **{followers}** follower(s) of "
+                f"**{row['name']}**. DMs go out slowly in the "
+                "background, so it can take a little while."
+                if followers
+                else f"Nobody follows **{row['name']}** yet, so "
+                "nothing was sent.",
+            ),
+            ephemeral=True,
+        )
+
+    @tournament.command(
+        name="following",
+        description="List the tournaments you follow.",
+    )
+    async def following(
+        self,
+        interaction: discord.Interaction,
+    ) -> None:
+        guild = interaction.guild
+
+        if guild is None:
+            await server_only(interaction)
+            return
+
+        rows = db.followed_tournaments(guild.id, interaction.user.id)
+
+        if not rows:
+            await interaction.response.send_message(
+                embed=EmbedFactory.info(
+                    "Following",
+                    "You do not follow any active tournament. "
+                    "Press **🔔 Follow** on a tournament post to "
+                    "get DMs about it.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        lines = []
+
+        for row in rows[:25]:
+            when = (
+                f" • closes "
+                f"{discord_timestamp(row['registration_deadline'], 'R')}"
+                if row["status"] == "registration"
+                else " • ongoing"
+            )
+            lines.append(f"**{row['name']}** (#{row['id']}){when}")
+
+        await interaction.response.send_message(
+            embed=EmbedFactory.info(
+                "Tournaments You Follow",
+                "\n".join(lines),
+            ),
+            ephemeral=True,
+        )
+
+    @tournament.command(
+        name="refresh",
+        description="Re-render a tournament's posts (adds missing buttons).",
+    )
+    @app_commands.describe(
+        tournament_id="Pick the tournament from the list.",
+    )
+    async def refresh(
+        self,
+        interaction: discord.Interaction,
+        tournament_id: int,
+    ) -> None:
+        row = await self.load_manageable(interaction, tournament_id)
+
+        if row is None:
+            return
+
+        await interaction.response.defer(ephemeral=True)
+
+        updated, failed = await self.refresh_posts(
+            interaction.guild,
+            row,
+        )
+        await self.refresh_hubs(
+            interaction.guild,
+            tournament_brackets(row),
+        )
+
+        note = f"Updated **{updated}** post(s)."
+
+        if failed:
+            note += f"\n⚠️ Could not update **{failed}** post(s)."
+
+        await interaction.followup.send(
+            embed=EmbedFactory.success(
+                "Refreshed",
+                f"**{row['name']}** (#{tournament_id}) was "
+                f"re-rendered with the latest buttons.\n{note}",
+            ),
+            ephemeral=True,
+        )
+
+    @notify.autocomplete("tournament_id")
+    @refresh.autocomplete("tournament_id")
+    async def notify_tournament_autocomplete(
         self,
         interaction: discord.Interaction,
         current: str,

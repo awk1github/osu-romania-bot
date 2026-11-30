@@ -207,6 +207,38 @@ CREATE TABLE IF NOT EXISTS tournament_match_scores (
     UNIQUE (match_id, game_id, osu_id)
 );
 
+-- Players who pressed "Follow" on a tournament and get DMs about it.
+CREATE TABLE IF NOT EXISTS tournament_follows (
+    tournament_id INTEGER NOT NULL
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    discord_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (tournament_id, discord_id)
+);
+
+-- "Looking for team" posts made with the LFT button.
+CREATE TABLE IF NOT EXISTS tournament_lft (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tournament_id INTEGER NOT NULL
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    bracket TEXT NOT NULL,
+    discord_id INTEGER NOT NULL,
+    osu_id INTEGER NOT NULL,
+    channel_id INTEGER,
+    message_id INTEGER,
+    status TEXT NOT NULL DEFAULT 'open'
+        CHECK (status IN ('open', 'found', 'expired')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- A player can only have one open LFT post per tournament.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tournament_lft_one_open
+ON tournament_lft (tournament_id, discord_id)
+WHERE status = 'open';
+
+CREATE INDEX IF NOT EXISTS idx_tournament_follows_user
+ON tournament_follows (discord_id);
+
 CREATE INDEX IF NOT EXISTS idx_tournaments_status_deadline
 ON tournaments (status, registration_deadline);
 

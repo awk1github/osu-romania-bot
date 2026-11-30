@@ -1,0 +1,561 @@
+"""
+Persistent buttons on tournament posts (Follow, Looking for team),
+on LFT posts (Found a team) and in follower DMs (Unfollow).
+
+Every button is a DynamicItem: the tournament id is part of its
+custom_id, so the buttons keep working after a bot restart without
+having to be registered one by one.
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from datetime import datetime, timezone
+
+import discord
+
+from utils import tournaments as db
+from utils.embeds import EmbedFactory
+from utils.tournament_embed import discord_timestamp
+from utils.tournament_social import (
+    build_lft_embed,
+    follower_embed,
+    send_dm,
+    unfollow_view,
+)
+
+
+async def reply(
+    interaction: discord.Interaction,
+    embed: discord.Embed,
+) -> None:
+    """Answer an interaction privately, whatever its state."""
+
+    if interaction.response.is_done():
+        await interaction.followup.send(embed=embed, ephemeral=True)
+    else:
+        await interaction.response.send_message(
+            embed=embed,
+            ephemeral=True,
+        )
+
+
+def registration_open(row: sqlite3.Row) -> bool:
+    if row["status"] != "registration":
+        return False
+
+    deadline = datetime.fromisoformat(row["registration_deadline"])
+
+    return deadline > datetime.now(timezone.utc)
+
+
+def build_post_view(
+    row: sqlite3.Row,
+    bracket: str,
+) -> discord.ui.View | None:
+    """
+    The buttons a tournament post should carry, or None when it
+    should have none (finished and cancelled tournaments).
+    """
+
+    view = discord.ui.View(timeout=None)
+
+    if row["status"] in db.ACTIVE_STATUSES:
+        view.add_item(FollowButton(row["id"]))
+
+    if row["status"] == "registration" and row["team_size"] > 1:
+        view.add_item(LFTButton(row["id"], bracket))
+
+    return view if view.children else None
+
+
+# --------------------------------------------------
+# FOLLOW
+# --------------------------------------------------
+
+class FollowButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"tournament:follow:(?P<id>[0-9]+)",
+):
+    def __init__(self, tournament_id: int):
+        self.tournament_id = tournament_id
+
+        super().__init__(
+            discord.ui.Button(
+                label="Follow",
+                emoji="🔔",
+                style=discord.ButtonStyle.secondary,
+                custom_id=f"tournament:follow:{tournament_id}",
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Button,
+        match: re.Match[str],
+    ):
+        return cls(int(match["id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+
+        if interaction.guild is None:
+            return
+
+        row = db.get_tournament(self.tournament_id, interaction.guild.id)
+
+        if row is None or row["status"] not in db.ACTIVE_STATUSES:
+            await reply(
+                interaction,
+                EmbedFactory.error(
+                    "Tournament Closed",
+                    "This tournament is no longer active.",
+                ),
+            )
+            return
+
+        user = interaction.user
+
+        if db.is_following(row["id"], user.id):
+            db.unfollow(row["id"], user.id)
+
+            await reply(
+                interaction,
+                EmbedFactory.success(
+                    "Unfollowed",
+                    f"You will no longer get DMs about "
+                    f"**{row['name']}**.",
+                ),
+            )
+            return
+
+        entries = db.get_entries(row["id"])
+        count, _, _ = db.lineup_display(entries, row["team_size"])
+        noun = "players" if row["team_size"] == 1 else "teams"
+
+        lines = [
+            "You will get a DM here when:",
+            "• a registration deadline is close",
+            "• the lineup changes (players joining or leaving)",
+            "• the tournament starts, finishes or is cancelled",
+            "• staff share a stream, qualifier results, "
+            "match results or news",
+        ]
+
+        embed = follower_embed(
+            row,
+            "🔔 You are now following this tournament",
+            "\n".join(lines),
+            color=discord.Color.green(),
+        )
+
+        if row["status"] == "registration":
+            embed.add_field(
+                name="Registration closes",
+                value=discord_timestamp(
+                    row["registration_deadline"],
+                    "F",
+                ),
+                inline=False,
+            )
+
+        if count:
+            embed.add_field(
+                name="Lineup",
+                value=f"{count} {noun} signed up so far",
+                inline=False,
+            )
+
+        # Only save the follow if the DM actually arrives, so nobody
+        # "follows" and silently gets nothing.
+        if not await send_dm(user, embed, unfollow_view(row["id"])):
+            await reply(
+                interaction,
+                EmbedFactory.error(
+                    "I Cannot DM You",
+                    "Enable **Direct Messages** from server members "
+                    "(Server menu → Privacy Settings) and press "
+                    "Follow again.",
+                ),
+            )
+            return
+
+        db.follow(row["id"], user.id)
+
+        await reply(
+            interaction,
+            EmbedFactory.success(
+                "Following",
+                f"I sent you a DM. You will get updates about "
+                f"**{row['name']}** there.",
+            ),
+        )
+
+
+class UnfollowButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"tournament:unfollow:(?P<id>[0-9]+)",
+):
+    def __init__(self, tournament_id: int):
+        self.tournament_id = tournament_id
+
+        super().__init__(
+            discord.ui.Button(
+                label="Unfollow",
+                emoji="🔕",
+                style=discord.ButtonStyle.secondary,
+                custom_id=f"tournament:unfollow:{tournament_id}",
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Button,
+        match: re.Match[str],
+    ):
+        return cls(int(match["id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        db.unfollow(self.tournament_id, interaction.user.id)
+
+        await interaction.response.send_message(
+            "🔕 You will no longer get messages about this "
+            "tournament.",
+        )
+
+        try:
+            await interaction.message.edit(view=None)
+        except discord.HTTPException:
+            pass
+
+
+# --------------------------------------------------
+# LOOKING FOR TEAM
+# --------------------------------------------------
+
+class LFTModal(discord.ui.Modal, title="Looking for a team"):
+    def __init__(self, tournament_id: int, bracket: str):
+        super().__init__()
+
+        self.tournament_id = tournament_id
+        self.bracket = bracket
+
+        self.availability = discord.ui.TextInput(
+            label="Timezone / when can you play?",
+            placeholder="e.g. UTC+2, evenings and weekends",
+            max_length=100,
+        )
+        self.playstyle = discord.ui.TextInput(
+            label="Your playstyle / strongest mods",
+            placeholder="e.g. aim, jumps, DT / HR, comfortable with NM",
+            max_length=150,
+        )
+        self.experience = discord.ui.TextInput(
+            label="Tournament experience",
+            placeholder="Optional",
+            required=False,
+            max_length=150,
+        )
+        self.looking_for = discord.ui.TextInput(
+            label="Who are you looking for?",
+            placeholder="Rank range, roles, anything else (optional)",
+            required=False,
+            style=discord.TextStyle.paragraph,
+            max_length=400,
+        )
+
+        for item in (
+            self.availability,
+            self.playstyle,
+            self.experience,
+            self.looking_for,
+        ):
+            self.add_item(item)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+
+        guild = interaction.guild
+
+        if guild is None:
+            return
+
+        row = db.get_tournament(self.tournament_id, guild.id)
+        problem = await lft_problem(interaction, row, self.bracket)
+
+        if problem:
+            await reply(
+                interaction,
+                EmbedFactory.error("Cannot Post", problem),
+            )
+            return
+
+        account = db.get_linked_account(interaction.user.id)
+        settings = db.get_brackets(guild.id)[self.bracket]
+        channel = guild.get_channel(settings["lft_channel_id"])
+
+        lft_id = db.create_lft(
+            row["id"],
+            self.bracket,
+            interaction.user.id,
+            account["osu_id"],
+        )
+
+        if lft_id is None:
+            await reply(
+                interaction,
+                EmbedFactory.error(
+                    "Already Posted",
+                    "You already have an open post for this "
+                    "tournament.",
+                ),
+            )
+            return
+
+        embed = build_lft_embed(
+            row,
+            interaction.user,
+            account,
+            {
+                "Availability": self.availability.value.strip(),
+                "Playstyle": self.playstyle.value.strip(),
+                "Experience": (self.experience.value or "").strip(),
+                "Looking for": (self.looking_for.value or "").strip(),
+            },
+        )
+
+        view = discord.ui.View(timeout=None)
+        view.add_item(LFTDoneButton(lft_id))
+
+        try:
+            message = await channel.send(
+                embed=embed,
+                view=view,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+
+        except (discord.Forbidden, discord.HTTPException):
+            db.delete_lft(lft_id)
+
+            await reply(
+                interaction,
+                EmbedFactory.error(
+                    "Could Not Post",
+                    "I cannot send messages in the LFT channel. "
+                    "Please tell the staff.",
+                ),
+            )
+            return
+
+        db.set_lft_message(lft_id, message.channel.id, message.id)
+
+        await reply(
+            interaction,
+            EmbedFactory.success(
+                "Posted",
+                f"Your post is up in {channel.mention}: "
+                f"{message.jump_url}\n"
+                "Press **Found a team** on it when you are done.",
+            ),
+        )
+
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+    ) -> None:
+        print(
+            "[TOURNAMENTS] LFT modal error: "
+            f"{type(error).__name__}: {error}"
+        )
+
+        await reply(
+            interaction,
+            EmbedFactory.error(
+                "Unexpected Error",
+                "Something went wrong while posting.",
+            ),
+        )
+
+
+async def lft_problem(
+    interaction: discord.Interaction,
+    row: sqlite3.Row | None,
+    bracket: str,
+) -> str | None:
+    """Why this user cannot post an LFT message, or None."""
+
+    if row is None or not registration_open(row):
+        return "Registration for this tournament is closed."
+
+    if row["team_size"] <= 1:
+        return "This is a solo tournament, no team needed."
+
+    account = db.get_linked_account(interaction.user.id)
+
+    if account is None:
+        return (
+            "Link your osu! account first with `/link`, so "
+            "others can see who you are."
+        )
+
+    rank = account["global_rank"]
+
+    if rank:
+        low, high = row["rank_min"], row["rank_max"]
+
+        if (low and rank < low) or (high and rank > high):
+            return (
+                f"Your rank (#{rank:,}) is outside this "
+                f"tournament's range "
+                f"({db.format_rank_range(low, high)})."
+            )
+
+    entered = {
+        entry["osu_id"] for entry in db.get_entries(row["id"])
+    }
+
+    if account["osu_id"] in entered:
+        return "You are already in this tournament's lineup."
+
+    if db.get_open_lft(row["id"], interaction.user.id):
+        return (
+            "You already have an open post for this tournament. "
+            "Press **Found a team** on it first."
+        )
+
+    settings = db.get_brackets(interaction.guild.id).get(bracket)
+    channel_id = settings["lft_channel_id"] if settings else None
+
+    if not channel_id or interaction.guild.get_channel(channel_id) is None:
+        return (
+            "The staff have not set up an LFT channel for this "
+            "category yet."
+        )
+
+    return None
+
+
+class LFTButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"tournament:lft:(?P<id>[0-9]+):(?P<bracket>[a-z0-9]+)",
+):
+    def __init__(self, tournament_id: int, bracket: str):
+        self.tournament_id = tournament_id
+        self.bracket = bracket
+
+        super().__init__(
+            discord.ui.Button(
+                label="Looking for team",
+                emoji="🔎",
+                style=discord.ButtonStyle.primary,
+                custom_id=f"tournament:lft:{tournament_id}:{bracket}",
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Button,
+        match: re.Match[str],
+    ):
+        return cls(int(match["id"]), match["bracket"])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None:
+            return
+
+        row = db.get_tournament(self.tournament_id, interaction.guild.id)
+        problem = await lft_problem(interaction, row, self.bracket)
+
+        if problem:
+            await reply(
+                interaction,
+                EmbedFactory.error("Looking For Team", problem),
+            )
+            return
+
+        await interaction.response.send_modal(
+            LFTModal(self.tournament_id, self.bracket)
+        )
+
+
+class LFTDoneButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"tournament:lftdone:(?P<id>[0-9]+)",
+):
+    def __init__(self, lft_id: int):
+        self.lft_id = lft_id
+
+        super().__init__(
+            discord.ui.Button(
+                label="Found a team",
+                emoji="✅",
+                style=discord.ButtonStyle.success,
+                custom_id=f"tournament:lftdone:{lft_id}",
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Button,
+        match: re.Match[str],
+    ):
+        return cls(int(match["id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        lft = db.get_lft(self.lft_id)
+        member = interaction.user
+
+        if lft is None or lft["status"] != "open":
+            await reply(
+                interaction,
+                EmbedFactory.error(
+                    "Already Closed",
+                    "This post is no longer open.",
+                ),
+            )
+            return
+
+        allowed = member.id == lft["discord_id"]
+
+        if not allowed and isinstance(member, discord.Member):
+            allowed = db.can_manage(
+                is_admin=member.guild_permissions.administrator,
+                staff_of=db.staff_brackets(
+                    member.guild.id,
+                    [role.id for role in member.roles],
+                ),
+                needed=[lft["bracket"]],
+            )
+
+        if not allowed:
+            await reply(
+                interaction,
+                EmbedFactory.error(
+                    "Not Yours",
+                    "Only the player who posted this, or staff, "
+                    "can close it.",
+                ),
+            )
+            return
+
+        db.set_lft_status(self.lft_id, "found")
+
+        embed = (
+            interaction.message.embeds[0].copy()
+            if interaction.message and interaction.message.embeds
+            else discord.Embed(title="Looking for a team")
+        )
+        embed.color = discord.Color.green()
+        embed.set_footer(text="✅ Found a team")
+
+        await interaction.response.edit_message(embed=embed, view=None)

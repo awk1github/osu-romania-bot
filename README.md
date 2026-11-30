@@ -147,6 +147,16 @@ Discord Bot/
 | `/tournament status` | Mark a tournament as registration open, ongoing or finished; posts and hub boards update automatically (staff of the bracket(s) and administrators). |
 | `/tournament cancel` | Cancel a tournament and mark all its posts as cancelled (staff of the bracket(s) and administrators). |
 | `/tournament pings` | Opt in or out of a bracket's tournament pings. |
+| `/tournament notify` | DM everyone following a tournament: a stream, qualifier results, a match result or news, with an optional link (staff of the bracket(s) and administrators). |
+| `/tournament following` | List the active tournaments you follow. |
+| `/tournament refresh` | Re-render a tournament's posts and hub boards, e.g. to add the buttons to an older post (staff of the bracket(s) and administrators). |
+
+Tournament posts carry buttons:
+
+- **🔔 Follow** – the bot DMs you the deadline reminders, lineup changes, status changes (started, finished, cancelled) and staff updates for that tournament. The follow is only saved when the confirmation DM could be delivered. Every DM has an **Unfollow** button.
+- **🔎 Looking for team** (team tournaments, while registration is open) – asks a few questions and posts your LFT message in the bracket's LFT channel. Needs a linked osu! account (`/link`) and a rank inside the tournament's range. Press **Found a team** on the post when done; posts expire automatically when registration closes.
+
+Deadline reminders are posted automatically in the bracket's posts channel (pinging the opt-in role) 24 hours and 1 hour before registration closes, and sent to followers by DM.
 
 ---
 
