@@ -48,6 +48,13 @@ MAX_ROSTER_DISTANCE = 45
 HEADING_MAX_CELLS = 3
 
 # Columns under these headings name staff, not participants.
+# Single cells on a team list that are titles or labels, not teams.
+NOT_A_TEAM = {
+    "team", "teams", "player", "players", "registrations", "roster",
+    "rosters", "free agents", "captain", "substitutes", "subs",
+    "participants", "standings", "seeding", "seeds",
+}
+
 STAFF_HEADERS = {
     "referee", "referees", "ref", "refs", "streamer", "streamers",
     "commentator", "commentators", "caster", "casters", "stream",
@@ -59,6 +66,19 @@ _URL = re.compile(r"https?://|osu\.ppy\.sh", re.IGNORECASE)
 
 def _norm(text: str | None) -> str:
     return db.normalize_name(text or "")
+
+
+def _looks_like_team(key: str) -> bool:
+    """A normalised cell text that could be a team name."""
+
+    return (
+        sum(char.isalnum() for char in key) >= 2
+        and not key.isdigit()
+        and key not in NOT_A_TEAM
+        and normalize_stage(key) is None
+        and not key.startswith(("player ", "captain"))
+        and not _URL.search(key)
+    )
 
 
 def _visible(cell: Cell) -> str:
@@ -218,6 +238,12 @@ def scan_sheet(
                         players.append((r, c, known[key]))
                     elif key in candidates and filled <= HEADING_MAX_CELLS:
                         teams.append((r, c, candidates[key]))
+                    elif filled == 1 and _looks_like_team(key):
+                        # A name alone on its row is a team heading,
+                        # even for a team that never appears in a
+                        # match row (it may have been knocked out
+                        # before the bracket).
+                        teams.append((r, c, _visible(cell)))
 
             for r, c, osu_id in players:
                 best = None

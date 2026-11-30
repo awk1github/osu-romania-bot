@@ -157,7 +157,11 @@ CREATE TABLE IF NOT EXISTS tournaments (
     -- tournaments that were not hosted through the bot).
     imported INTEGER NOT NULL DEFAULT 0,
     -- Size of the field (teams or players), when known.
-    teams INTEGER
+    teams INTEGER,
+    -- Imported tournaments: bracket type key (see BRACKET_TYPES in
+    -- utils/tournament_import.py) and whether there was a group stage.
+    bracket_type TEXT,
+    group_stage INTEGER NOT NULL DEFAULT 0
 );
 
 -- A tournament can be announced in several channels (one per rank

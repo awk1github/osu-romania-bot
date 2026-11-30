@@ -174,6 +174,8 @@ def ensure_tables() -> None:
             {
                 "imported": "INTEGER NOT NULL DEFAULT 0",
                 "teams": "INTEGER",
+                "bracket_type": "TEXT",
+                "group_stage": "INTEGER NOT NULL DEFAULT 0",
             },
         )
         _add_missing_columns(

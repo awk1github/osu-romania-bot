@@ -729,6 +729,14 @@ def tournament_detail_embed(
     if item.qualifier:
         facts.append("Played in the qualifiers")
 
+    format_label = importer.bracket_label(
+        item.bracket_type,
+        item.group_stage,
+    )
+
+    if format_label:
+        facts.append(f"Format: {format_label}")
+
     if item.imported is False and not lines:
         facts.append(
             "Hosted through this bot: only the lineup is stored."
@@ -1809,14 +1817,22 @@ class Tournaments(commands.Cog):
     @app_commands.describe(
         sheet_url="Public Google Sheet of the tournament (mp links inside).",
         name="Tournament name, e.g. 6 Digit World Cup 2025.",
-        teams="Number of teams, if the sheet's stages don't show it.",
+        bracket="Bracket type (leave empty to guess it from the sheet).",
+        group_stage="The tournament had a group stage after qualifiers.",
+    )
+    @app_commands.choices(
+        bracket=[
+            app_commands.Choice(name=label, value=key)
+            for key, (label, _) in importer.BRACKET_TYPES.items()
+        ]
     )
     async def import_sheet(
         self,
         interaction: discord.Interaction,
         sheet_url: str,
         name: app_commands.Range[str, 3, 100],
-        teams: int | None = None,
+        bracket: str | None = None,
+        group_stage: bool = False,
     ) -> None:
         member = interaction.user
         guild = interaction.guild
@@ -1830,16 +1846,6 @@ class Tournaments(commands.Cog):
                 embed=EmbedFactory.error(
                     "No Permission",
                     "Only administrators can import tournaments.",
-                ),
-                ephemeral=True,
-            )
-            return
-
-        if teams is not None and not 2 <= teams <= 512:
-            await interaction.response.send_message(
-                embed=EmbedFactory.error(
-                    "Invalid Size",
-                    "`teams` must be between 2 and 512.",
                 ),
                 ephemeral=True,
             )
@@ -1880,7 +1886,8 @@ class Tournaments(commands.Cog):
                     sheet_url,
                     name,
                     api_key,
-                    teams,
+                    bracket,
+                    group_stage,
                 )
             except importer.SheetImportError as error:
                 embed = EmbedFactory.error("Import Failed", str(error))
@@ -1917,7 +1924,8 @@ class Tournaments(commands.Cog):
         sheet_url: str,
         name: str,
         api_key: str,
-        teams: int | None = None,
+        bracket: str | None = None,
+        group_stage: bool = False,
     ) -> discord.Embed:
         sheet_id = importer.parse_sheet_id(sheet_url)
         known_names, id_names = importer.known_player_names()
@@ -2029,8 +2037,10 @@ class Tournaments(commands.Cog):
             tournament_id,
             summaries,
             stage_counts,
-            teams,
+            None,
             scan.roster,
+            bracket,
+            group_stage,
         )
 
         lines = [
@@ -2059,10 +2069,10 @@ class Tournaments(commands.Cog):
             lines.append(
                 f"• Field size: **{stats['teams']}** "
                 + (
-                    "(guessed from the stage names; pass `teams` if "
-                    "this is wrong)"
+                    "(guessed from the stage names; pick a `bracket` "
+                    "type if this is wrong)"
                     if stats["teams_estimated"]
-                    else ""
+                    else f"({importer.bracket_label(bracket, group_stage)})"
                 )
             )
 

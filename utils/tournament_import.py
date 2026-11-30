@@ -764,6 +764,29 @@ def create_imported(
     return tournament_id
 
 
+# Bracket types the import can be told about: key -> (label, teams).
+# "(64 teams)" brackets start with 32 teams in a losers bracket that
+# fight their way up until they meet the upper bracket's teams that
+# dropped down; the same shape exists for 16 and 32.
+BRACKET_TYPES: dict[str, tuple[str, int]] = {
+    "ro128": ("RO128", 128),
+    "ro64": ("RO64", 64),
+    "ro32": ("RO32", 32),
+    "ro32_64": ("RO32 (64 teams, 32 start in losers)", 64),
+    "ro16": ("RO16", 16),
+    "ro16_32": ("RO16 (32 teams, 16 start in losers)", 32),
+}
+
+
+def bracket_label(key: str | None, group_stage: bool = False) -> str | None:
+    if key not in BRACKET_TYPES:
+        return None
+
+    label = BRACKET_TYPES[key][0]
+
+    return f"{label} + group stage" if group_stage else label
+
+
 def estimate_teams(stage_counts: dict[str, int]) -> int | None:
     """
     Size of the main bracket, from the stage names in the sheet:
@@ -801,6 +824,8 @@ def store_matches(
     stage_counts: dict[str, int] | None = None,
     teams: int | None = None,
     roster: dict[int, tuple[str, str]] | None = None,
+    bracket_type: str | None = None,
+    group_stage: bool = False,
 ) -> dict[str, Any]:
     """
     Save matches (replacing any earlier copy of the same match), add
@@ -982,6 +1007,18 @@ def store_matches(
 
         _set_results(connection, tournament_id, stage_counts or {})
 
+        if bracket_type in BRACKET_TYPES and teams is None:
+            teams = BRACKET_TYPES[bracket_type][1]
+
+        connection.execute(
+            """
+            UPDATE tournaments
+            SET bracket_type = ?, group_stage = ?
+            WHERE id = ?
+            """,
+            (bracket_type, int(group_stage), tournament_id),
+        )
+
         size = teams
         stats["teams_estimated"] = size is None
 
@@ -1133,6 +1170,8 @@ class HistoryItem:
     round_reached: str | None = None
     placement: int | None = None
     teams: int | None = None
+    bracket_type: str | None = None
+    group_stage: bool = False
 
 
 @dataclass(slots=True)
@@ -1247,6 +1286,7 @@ def player_history(osu_id: int) -> list[HistoryItem]:
         rows = connection.execute(
             """
             SELECT t.id, t.name, t.imported, t.teams,
+                   t.bracket_type, t.group_stage,
                    m.kind, m.played_at, m.points_a, m.points_b,
                    m.team_a, m.team_b, p.side, p.played, p.osu_username
             FROM tournament_match_players p
@@ -1261,6 +1301,7 @@ def player_history(osu_id: int) -> list[HistoryItem]:
         entries = connection.execute(
             """
             SELECT t.id, t.name, t.imported, t.start_date, t.teams,
+                   t.bracket_type, t.group_stage,
                    e.team_name, e.round_reached, e.placement
             FROM tournament_entries e
             JOIN tournaments t ON t.id = e.tournament_id
@@ -1280,6 +1321,8 @@ def player_history(osu_id: int) -> list[HistoryItem]:
                 first_played=row["played_at"],
                 team=None,
                 teams=row["teams"],
+                bracket_type=row["bracket_type"],
+                group_stage=bool(row["group_stage"]),
             ),
         )
 
@@ -1318,6 +1361,8 @@ def player_history(osu_id: int) -> list[HistoryItem]:
                 first_played=row["start_date"],
                 team=row["team_name"],
                 teams=row["teams"],
+                bracket_type=row["bracket_type"],
+                group_stage=bool(row["group_stage"]),
             ),
         )
         item.team = item.team or row["team_name"]
