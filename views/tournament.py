@@ -659,6 +659,9 @@ class HubSelect(
 HUB_PAGES = {
     "overview": ("Scene overview", "📊"),
     "teams": ("Teams & standings", "👥"),
+    "players": ("Players", "🔥"),
+    "records": ("Records", "🏆"),
+    "mine": ("My stats", "🙋"),
 }
 
 
@@ -706,6 +709,32 @@ class HubPageButton(
             embeds = [
                 scene_stats.overview_embed(scene_stats.overview(guild_id))
             ]
+        elif self.page == "players":
+            embeds = scene_stats.players_embeds(
+                scene_stats.player_stats(guild_id),
+                scene_stats.player_stats(guild_id, scene_stats.RECENT_DAYS),
+            )
+        elif self.page == "records":
+            embeds = [scene_stats.records_embed(scene_stats.records(guild_id))]
+        elif self.page == "mine":
+            account = scene_stats.linked_account(interaction.user.id)
+
+            if account is None:
+                embeds = [
+                    EmbedFactory.error(
+                        "No osu! account linked",
+                        "Link your osu! account with `/link` first, "
+                        "then your stats will show up here.",
+                    )
+                ]
+            else:
+                embeds = [
+                    scene_stats.my_stats_embed(
+                        account["osu_id"],
+                        account["osu_username"],
+                        guild_id,
+                    )
+                ]
         else:
             embeds = []
 

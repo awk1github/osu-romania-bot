@@ -20,7 +20,7 @@ from utils import tournaments as db
 from utils import tournament_wiki as wiki
 from utils.tournament_embed import bracket_size_text, discord_timestamp
 
-MAX_CARDS = 8
+MAX_LISTED = 12
 MAX_RECENT = 5
 
 # Discord allows 6000 characters over all the embeds of a message.
@@ -143,76 +143,48 @@ def links_of(row, post_url: str | None) -> str:
     return " · ".join(links)
 
 
-def card(item: db.HubItem, now: datetime | None = None) -> discord.Embed:
-    row = item.row
-    emoji, line, color = status_of(row, now)
-    description = [line]
+def tournament_list(
+    items: list[db.HubItem],
+    now: datetime | None = None,
+) -> discord.Embed | None:
+    """A compact list: status, title and when registration closes."""
 
-    if row["beginner_friendly"]:
-        description.append("🌱 Beginner friendly")
+    if not items:
+        return None
 
-    embed = discord.Embed(
-        title=f"{emoji} {row['name']}"[:256],
-        url=item.post_url,
-        description="\n".join(description),
-        color=color,
+    lines = []
+
+    for item in items[:MAX_LISTED]:
+        row = item.row
+        emoji, _, _ = status_of(row, now)
+        name = row["name"][:70]
+        title = f"[{name}]({item.post_url})" if item.post_url else name
+
+        if row["status"] == "ongoing":
+            when = "ongoing"
+        elif emoji == "🔴":
+            when = "registration closed"
+        else:
+            when = (
+                "closes "
+                + discord_timestamp(row["registration_deadline"], "R")
+            )
+
+        lines.append(f"{emoji} **{title}**\n\u2003{when}")
+
+    if len(items) > MAX_LISTED:
+        lines.append(f"*…and {len(items) - MAX_LISTED} more*")
+
+    return discord.Embed(
+        title="📋 Active tournaments",
+        description="\n\n".join(lines)[:4000],
+        color=discord.Color.blue(),
     )
-
-    noun = "players" if row["team_size"] == 1 else "teams"
-
-    embed.add_field(name="Format", value=row["format"][:200], inline=True)
-    embed.add_field(
-        name="Team size", value=str(row["team_size"]), inline=True
-    )
-    embed.add_field(
-        name="Rank range",
-        value=db.format_rank_range(row["rank_min"], row["rank_max"]),
-        inline=True,
-    )
-
-    bracket = bracket_size_text(row)
-
-    if bracket:
-        embed.add_field(name="Bracket size", value=bracket, inline=True)
-
-    embed.add_field(
-        name="Lineup",
-        value=(
-            f"{item.lineup_count} {noun}"
-            if item.lineup_count
-            else "not announced yet"
-        ),
-        inline=True,
-    )
-
-    if row["start_date"]:
-        embed.add_field(
-            name="Started" if row["status"] == "ongoing" else "Starts",
-            value=discord_timestamp(row["start_date"], "R"),
-            inline=True,
-        )
-
-    if row["prize_pool"]:
-        embed.add_field(
-            name="🎁 Prize pool",
-            value=row["prize_pool"][:300],
-            inline=False,
-        )
-
-    links = links_of(row, item.post_url)
-
-    if links:
-        embed.add_field(name="Links", value=links, inline=False)
-
-    embed.set_footer(text=f"Tournament #{row['id']}")
-
-    return embed
 
 
 def header(
     label: str,
     items: list[db.HubItem],
-    shown: int,
     submit_channel_id: int | None,
     now: datetime | None = None,
     fact: str | None = None,
@@ -225,47 +197,43 @@ def header(
         and datetime.fromisoformat(item.row["registration_deadline"]) > now
     ]
     ongoing = [item for item in items if item.row["status"] == "ongoing"]
-    lines = []
+    sections = []
 
     if items:
-        lines.append(
-            f"🟢 **{len(open_now)}** open for registration · "
+        sections.append(
+            f"🟢 **{len(open_now)}** open for registration\n"
             f"▶️ **{len(ongoing)}** ongoing"
         )
     else:
-        lines.append("No active tournaments right now.")
+        sections.append("No active tournaments right now.")
 
     if open_now:
         soonest = min(
             open_now,
             key=lambda item: item.row["registration_deadline"],
         )
-        lines.append(
-            f"⏰ Next deadline: **{soonest.row['name']}** "
+        sections.append(
+            f"⏰ **Next deadline**\n{soonest.row['name']} "
             f"{discord_timestamp(soonest.row['registration_deadline'], 'R')}"
         )
 
-    if len(items) > shown:
-        lines.append(f"*{len(items) - shown} more not shown below.*")
-
-    if items:
-        lines.append(
-            "Pick a tournament in the menu under the board for its "
-            "details and teams, or open a stats page with the buttons."
-        )
-
     if fact:
-        lines.append(f"💡 {fact}")
+        sections.append(f"💡 **Did you know?**\n{fact}")
+
+    sections.append(
+        "📊 Use the menu for a tournament's details and teams, "
+        "and the buttons for scene stats."
+    )
 
     if submit_channel_id:
-        lines.append(
-            f"Know a tournament that is missing? Send it in "
+        sections.append(
+            f"➕ **Missing a tournament?** Send it in "
             f"<#{submit_channel_id}> with `/tournament submit`."
         )
 
     embed = discord.Embed(
         title=f"🏆 {label} Tournament Hub",
-        description="\n".join(lines),
+        description="\n\n".join(sections),
         color=discord.Color.gold(),
     )
     embed.set_footer(text="osu!Romania • updates automatically")
@@ -316,29 +284,32 @@ def build_hub(
     submit_channel_id: int | None = None,
     now: datetime | None = None,
     fact: str | None = None,
+    cards: list[discord.Embed] | None = None,
 ) -> list[discord.Embed]:
     """
-    The embeds of one hub message: header, cards, recent results.
-    Cards are dropped from the end when the message would be too long.
+    The embeds of one hub message: header, the list of active
+    tournaments, stat cards and recent results. Optional parts are
+    dropped from the end when the message would be too long.
     """
 
+    listing = tournament_list(items, now)
     recent = results_embed(results)
-    cards = [card(item, now) for item in items[:MAX_CARDS]]
+    optional = [*(cards or [])]
 
-    def assemble(count: int) -> list[discord.Embed]:
-        embeds = [
-            header(label, items, count, submit_channel_id, now, fact),
-            *cards[:count],
-        ]
+    if recent is not None:
+        optional.append(recent)
 
-        if recent is not None:
-            embeds.append(recent)
+    base = [header(label, items, submit_channel_id, now, fact)]
 
-        return embeds
+    if listing is not None:
+        base.append(listing)
 
-    count = len(cards)
+    embeds = base + optional
 
-    while count > 0 and sum(_size(e) for e in assemble(count)) > CHARACTER_BUDGET:
-        count -= 1
+    while len(embeds) > len(base) and (
+        sum(_size(e) for e in embeds) > CHARACTER_BUDGET
+        or len(embeds) > 10
+    ):
+        embeds.pop()
 
-    return assemble(count)
+    return embeds

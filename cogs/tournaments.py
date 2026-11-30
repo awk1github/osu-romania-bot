@@ -2374,13 +2374,15 @@ class Tournaments(commands.Cog):
                 continue
 
             items = db.active_tournaments(guild.id, bracket)
+            summary = scene_stats.overview(guild.id)
             review = submit.get_settings(guild.id)
             embeds = hub.build_hub(
                 db.bracket_label(bracket),
                 items,
                 hub.recent_results(guild.id, bracket),
                 review["review_channel_id"] if review else None,
-                fact=scene_stats.fun_fact(scene_stats.overview(guild.id)),
+                fact=scene_stats.fun_fact(summary),
+                cards=scene_stats.hub_cards(guild.id, summary),
             )
             view = hub_view(bracket, [item.row for item in items])
 

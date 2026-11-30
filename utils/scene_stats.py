@@ -382,3 +382,566 @@ def team_embed(row, lines: list[TeamLine], counted: int) -> discord.Embed | None
         return None
 
     return embed
+
+
+# --------------------------------------------------
+# PLAYERS
+# --------------------------------------------------
+
+MIN_MATCHES_FOR_RATE = 5
+RECENT_DAYS = 90
+
+
+@dataclass(slots=True)
+class PlayerStat:
+    osu_id: int
+    name: str
+    tournaments: set[int] = field(default_factory=set)
+    matches_won: int = 0
+    matches_lost: int = 0
+    maps_played: int = 0
+    maps_won: int = 0
+    best_score: int = 0
+    best_beatmap: int | None = None
+    streak: int = 0  # longest run of won matches
+
+    @property
+    def matches(self) -> int:
+        return self.matches_won + self.matches_lost
+
+    @property
+    def win_rate(self) -> float:
+        return self.matches_won / self.matches if self.matches else 0.0
+
+
+def cutoff_text(days: int | None, now: datetime | None = None) -> str | None:
+    if days is None:
+        return None
+
+    from datetime import timedelta
+
+    return ((now or datetime.now(timezone.utc)) - timedelta(days=days)).isoformat()
+
+
+def player_stats(
+    guild_id: int,
+    days: int | None = None,
+    now: datetime | None = None,
+) -> dict[int, PlayerStat]:
+    """Match and map numbers of every Romanian player, optionally recent."""
+
+    names = skill.romanian_names()
+    since = cutoff_text(days, now)
+    stats: dict[int, PlayerStat] = {}
+    results: dict[int, list[bool]] = {}
+
+    def get(osu_id: int) -> PlayerStat | None:
+        if osu_id not in names:
+            return None
+
+        return stats.setdefault(osu_id, PlayerStat(osu_id, names[osu_id]))
+
+    where = (
+        " AND m.played_at >= ?" if since else ""
+    )
+    extra = (since,) if since else ()
+    guild = (
+        "m.tournament_id IN (SELECT id FROM tournaments WHERE guild_id = ?)"
+    )
+
+    with db.connect() as conn:
+        matches = conn.execute(
+            f"""
+            SELECT p.osu_id, m.tournament_id, p.side, m.points_a, m.points_b
+            FROM tournament_match_players p
+            JOIN tournament_matches m ON m.id = p.match_id
+            WHERE {guild}{where} AND p.played = 1 AND m.kind = 'match'
+            ORDER BY m.played_at, m.id
+            """,
+            (guild_id, *extra),
+        ).fetchall()
+
+        for row in matches:
+            stat = get(row["osu_id"])
+
+            if stat is None:
+                continue
+
+            stat.tournaments.add(row["tournament_id"])
+            a, b = row["points_a"], row["points_b"]
+
+            if row["side"] not in ("a", "b") or a is None or b is None or a == b:
+                continue
+
+            won = (a > b) == (row["side"] == "a")
+            stat.matches_won += won
+            stat.matches_lost += not won
+            results.setdefault(row["osu_id"], []).append(won)
+
+        maps = conn.execute(
+            f"""
+            SELECT s.osu_id, COUNT(*) AS played,
+                   SUM(CASE WHEN g.winner = p.side THEN 1 ELSE 0 END) AS won
+            FROM tournament_match_scores s
+            JOIN tournament_matches m ON m.id = s.match_id
+            JOIN tournament_match_games g
+                ON g.match_id = s.match_id AND g.game_id = s.game_id
+            LEFT JOIN tournament_match_players p
+                ON p.match_id = s.match_id AND p.osu_id = s.osu_id
+            WHERE {guild}{where} AND m.kind = 'match'
+            GROUP BY s.osu_id
+            """,
+            (guild_id, *extra),
+        ).fetchall()
+
+        for row in maps:
+            stat = get(row["osu_id"])
+
+            if stat:
+                stat.maps_played = row["played"]
+                stat.maps_won = row["won"] or 0
+
+        best = conn.execute(
+            f"""
+            SELECT s.osu_id, s.score, s.beatmap_id
+            FROM tournament_match_scores s
+            JOIN tournament_matches m ON m.id = s.match_id
+            WHERE {guild}{where} AND s.passed = 1
+            ORDER BY s.score DESC
+            """,
+            (guild_id, *extra),
+        ).fetchall()
+
+        for row in best:
+            stat = get(row["osu_id"])
+
+            if stat and row["score"] > stat.best_score:
+                stat.best_score = row["score"]
+                stat.best_beatmap = row["beatmap_id"]
+
+    for osu_id, outcomes in results.items():
+        run = longest = 0
+
+        for won in outcomes:
+            run = run + 1 if won else 0
+            longest = max(longest, run)
+
+        stats[osu_id].streak = longest
+
+    return stats
+
+
+def top(
+    stats: dict[int, PlayerStat],
+    key,
+    count: int = 5,
+    keep=lambda s: True,
+) -> list[PlayerStat]:
+    chosen = [s for s in stats.values() if keep(s)]
+    chosen.sort(key=lambda s: (-key(s), s.name.lower()))
+
+    return [s for s in chosen if key(s) > 0][:count]
+
+
+def board(
+    title: str,
+    players: list[PlayerStat],
+    text,
+) -> tuple[str, str]:
+    medals = ["🥇", "🥈", "🥉"]
+
+    if not players:
+        return title, "*Not enough data yet.*"
+
+    return title, "\n".join(
+        f"{medals[i] if i < 3 else f'`{i + 1}.`'} **{p.name}** — {text(p)}"
+        for i, p in enumerate(players)
+    )
+
+
+def players_embeds(
+    everyone: dict[int, PlayerStat],
+    recent: dict[int, PlayerStat],
+) -> list[discord.Embed]:
+    """Leaderboards of activity and wins, all time and recent."""
+
+    embeds = []
+
+    for label, stats, color in (
+        ("all time", everyone, discord.Color.gold()),
+        (f"last {RECENT_DAYS} days", recent, discord.Color.orange()),
+    ):
+        embed = discord.Embed(
+            title=f"🔥 Players of the moment: {label}", color=color
+        )
+        sections = [
+            board(
+                "🎮 Most active",
+                top(stats, lambda s: s.matches),
+                lambda p: f"{p.matches} matches in {len(p.tournaments)} tournaments",
+            ),
+            board(
+                f"📈 Best win rate (min {MIN_MATCHES_FOR_RATE} matches)",
+                top(
+                    stats,
+                    lambda s: s.win_rate,
+                    keep=lambda s: s.matches >= MIN_MATCHES_FOR_RATE,
+                ),
+                lambda p: (
+                    f"{p.win_rate:.0%} ({p.matches_won}-{p.matches_lost})"
+                ),
+            ),
+            board(
+                "🗺️ Most maps won",
+                top(stats, lambda s: s.maps_won),
+                lambda p: f"{p.maps_won} of {p.maps_played} maps",
+            ),
+            board(
+                "⚡ Longest win streak",
+                top(stats, lambda s: s.streak),
+                lambda p: f"{p.streak} matches in a row",
+            ),
+            board(
+                "💥 Highest score",
+                top(stats, lambda s: s.best_score),
+                lambda p: (
+                    f"{p.best_score:,} on "
+                    f"[#{p.best_beatmap}](https://osu.ppy.sh/b/{p.best_beatmap})"
+                ),
+            ),
+        ]
+
+        for name, value in sections:
+            embed.add_field(name=name, value=value[:1000] + "\n​", inline=False)
+
+        embeds.append(embed)
+
+    return embeds
+
+
+# --------------------------------------------------
+# RECORDS
+# --------------------------------------------------
+
+@dataclass(slots=True)
+class MatchRecord:
+    tournament: str
+    stage: str | None
+    team_a: str
+    team_b: str
+    points_a: int
+    points_b: int
+    gap: int = 0  # rating gap, for upsets
+
+
+def match_text(record: MatchRecord) -> str:
+    stage = f" · {record.stage}" if record.stage else ""
+
+    return (
+        f"**{record.team_a}** {record.points_a}-{record.points_b} "
+        f"**{record.team_b}**\n*{record.tournament}{stage}*"
+    )
+
+
+def decided_matches(guild_id: int) -> list[tuple[int, MatchRecord]]:
+    with db.connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT m.id, m.stage, m.team_a, m.team_b, m.points_a, m.points_b,
+                   t.name AS tournament
+            FROM tournament_matches m
+            JOIN tournaments t ON t.id = m.tournament_id
+            WHERE t.guild_id = ? AND m.kind = 'match'
+              AND m.points_a IS NOT NULL AND m.points_b IS NOT NULL
+              AND m.points_a != m.points_b
+              AND m.team_a IS NOT NULL AND m.team_b IS NOT NULL
+            """,
+            (guild_id,),
+        ).fetchall()
+
+    return [
+        (
+            row["id"],
+            MatchRecord(
+                row["tournament"],
+                row["stage"],
+                row["team_a"],
+                row["team_b"],
+                row["points_a"],
+                row["points_b"],
+            ),
+        )
+        for row in rows
+    ]
+
+
+def biggest_upset(guild_id: int) -> MatchRecord | None:
+    """The win with the largest rating gap in favour of the loser."""
+
+    matches = decided_matches(guild_id)
+
+    if not matches:
+        return None
+
+    everyone = skill.ratings()
+    ids = {match_id for match_id, _ in matches}
+    sides: dict[int, dict[str, list[int]]] = {}
+
+    with db.connect() as conn:
+        for row in conn.execute(
+            "SELECT match_id, osu_id, side FROM tournament_match_players"
+            " WHERE played = 1 AND side IN ('a', 'b')"
+        ):
+            if row["match_id"] not in ids:
+                continue
+
+            rating = everyone.get(row["osu_id"])
+
+            if rating:
+                sides.setdefault(row["match_id"], {"a": [], "b": []})[
+                    row["side"]
+                ].append(rating.rating)
+
+    best: MatchRecord | None = None
+
+    for match_id, record in matches:
+        pair = sides.get(match_id)
+
+        if not pair or not pair["a"] or not pair["b"]:
+            continue
+
+        strength_a = sum(pair["a"]) / len(pair["a"])
+        strength_b = sum(pair["b"]) / len(pair["b"])
+        a_won = record.points_a > record.points_b
+        gap = round((strength_b - strength_a) if a_won else (strength_a - strength_b))
+
+        if gap > 0 and (best is None or gap > best.gap):
+            record.gap = gap
+            best = record
+
+    return best
+
+
+def records(guild_id: int) -> dict[str, object]:
+    matches = [record for _, record in decided_matches(guild_id)]
+    stats = player_stats(guild_id)
+
+    close = [r for r in matches if abs(r.points_a - r.points_b) == 1]
+
+    return {
+        "score": top(stats, lambda s: s.best_score, 1),
+        "closest": max(
+            close, key=lambda r: r.points_a + r.points_b, default=None
+        ),
+        "longest": max(
+            matches, key=lambda r: r.points_a + r.points_b, default=None
+        ),
+        "upset": biggest_upset(guild_id),
+        "streak": top(stats, lambda s: s.streak, 1),
+    }
+
+
+def records_embed(data: dict[str, object]) -> discord.Embed:
+    embed = discord.Embed(
+        title="🏆 Scene records", color=discord.Color.gold()
+    )
+    score = data["score"]
+    streak = data["streak"]
+    fields = []
+
+    if score:
+        p = score[0]
+        fields.append(
+            (
+                "💥 Highest score",
+                f"**{p.name}** — {p.best_score:,} on "
+                f"[#{p.best_beatmap}](https://osu.ppy.sh/b/{p.best_beatmap})",
+            )
+        )
+
+    if data["closest"]:
+        fields.append(
+            (
+                "😰 Closest long match",
+                match_text(data["closest"]),  # type: ignore[arg-type]
+            )
+        )
+
+    if data["longest"]:
+        r = data["longest"]
+        fields.append(
+            (
+                "⏱️ Longest match",
+                f"{match_text(r)}\n{r.points_a + r.points_b} maps",  # type: ignore[union-attr]
+            )
+        )
+
+    if data["upset"]:
+        r = data["upset"]
+        winner = r.team_a if r.points_a > r.points_b else r.team_b  # type: ignore[union-attr]
+        fields.append(
+            (
+                "🤯 Biggest upset",
+                f"{match_text(r)}\n**{winner}** won despite a "  # type: ignore[arg-type]
+                f"{r.gap} rating deficit",  # type: ignore[union-attr]
+            )
+        )
+
+    if streak:
+        p = streak[0]
+        fields.append(
+            (
+                "⚡ Longest win streak",
+                f"**{p.name}** — {p.streak} matches in a row",
+            )
+        )
+
+    if not fields:
+        embed.description = "*No records yet. Import some matches first.*"
+
+    for name, value in fields:
+        embed.add_field(name=name, value=value + "\n​", inline=False)
+
+    embed.set_footer(text="Based on the tournaments imported into the bot")
+
+    return embed
+
+
+# --------------------------------------------------
+# MY STATS
+# --------------------------------------------------
+
+def linked_account(discord_id: int):
+    with db.connect() as conn:
+        return conn.execute(
+            "SELECT osu_id, osu_username FROM osu_accounts"
+            " WHERE discord_id = ?",
+            (discord_id,),
+        ).fetchone()
+
+
+def my_stats_embed(osu_id: int, username: str, guild_id: int) -> discord.Embed:
+    from utils import tournament_stats as tstats
+
+    embed = discord.Embed(
+        title=f"🙋 {username}: your scene stats",
+        color=discord.Color.blurple(),
+    )
+    stat = player_stats(guild_id).get(osu_id)
+    rating = skill.player_rating(osu_id)
+    place = next(
+        (p for p, _, r in skill.leaderboard() if r is rating), None
+    ) if rating else None
+
+    if rating:
+        text = f"**{skill.rating_text(rating)}** · {rating.tier}"
+        embed.add_field(
+            name="Skill rating",
+            value=text + (f"\nRank **#{place}** among Romanians" if place else ""),
+            inline=False,
+        )
+
+    if stat is None or not (stat.matches or stat.maps_played):
+        if not rating:
+            embed.description = (
+                "*No tournament matches found for you yet.*"
+            )
+
+        return embed
+
+    embed.add_field(
+        name="Matches",
+        value=f"{stat.matches_won}-{stat.matches_lost}"
+        + (f" ({stat.win_rate:.0%})" if stat.matches else ""),
+        inline=True,
+    )
+    embed.add_field(
+        name="Maps won",
+        value=f"{stat.maps_won} / {stat.maps_played}",
+        inline=True,
+    )
+    embed.add_field(
+        name="Tournaments", value=str(len(stat.tournaments)), inline=True
+    )
+    embed.add_field(
+        name="Longest streak", value=f"{stat.streak} matches", inline=True
+    )
+
+    if stat.best_beatmap:
+        embed.add_field(
+            name="Best score",
+            value=(
+                f"{stat.best_score:,} on "
+                f"[#{stat.best_beatmap}](https://osu.ppy.sh/b/{stat.best_beatmap})"
+            ),
+            inline=True,
+        )
+
+    profile = tstats.build_profile(osu_id, username)
+
+    if profile and profile.best_finish:
+        embed.add_field(
+            name="Best finish", value=profile.best_finish, inline=False
+        )
+
+    return embed
+
+
+# --------------------------------------------------
+# SMALL CARDS FOR THE HUB MESSAGE
+# --------------------------------------------------
+
+def hub_cards(guild_id: int, data: Overview) -> list[discord.Embed]:
+    """Compact stat cards shown on the hub board itself."""
+
+    medals = ["🥇", "🥈", "🥉", "4.", "5."]
+    cards = []
+
+    leaders = skill.leaderboard()[:5]
+
+    if leaders:
+        card = discord.Embed(
+            title="🏅 Top rated",
+            description="\n".join(
+                f"{medals[i]} **{name}** · {skill.rating_text(r)} {r.tier}"
+                for i, (_, name, r) in enumerate(leaders)
+            ),
+            color=discord.Color.gold(),
+        )
+        cards.append(card)
+
+    recent = top(
+        player_stats(guild_id, RECENT_DAYS),
+        lambda s: s.matches_won,
+        5,
+    )
+
+    if recent:
+        cards.append(
+            discord.Embed(
+                title=f"🔥 In form · last {RECENT_DAYS} days",
+                description="\n".join(
+                    f"{medals[i]} **{p.name}** · "
+                    f"{p.matches_won}-{p.matches_lost} in matches"
+                    for i, p in enumerate(recent)
+                ),
+                color=discord.Color.orange(),
+            )
+        )
+
+    if data.months and len(data.months) >= 2:
+        (_, t_now, m_now), (_, t_prev, m_prev) = data.months[-1], data.months[-2]
+        cards.append(
+            discord.Embed(
+                title="📈 Scene pulse",
+                description=(
+                    f"**This month:** {t_now} tournaments · {m_now} matches\n"
+                    f"**Last month:** {t_prev} tournaments · {m_prev} matches\n"
+                    f"**Overall:** {data.matches:,} matches · "
+                    f"{data.maps:,} maps · {data.players} players"
+                ),
+                color=discord.Color.green(),
+            )
+        )
+
+    return cards
