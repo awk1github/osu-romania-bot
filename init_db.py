@@ -112,10 +112,17 @@ ON warnings (user_id);
 -- (e.g. 2026-12-10T18:00:00+00:00).
 -- --------------------------------------------------
 
-CREATE TABLE IF NOT EXISTS tournament_settings (
-    guild_id INTEGER PRIMARY KEY,
-    manager_role_id INTEGER,
-    announce_channel_id INTEGER
+-- One row per rank bracket: '4digit', '5digit', '6digit' or 'scene'
+-- (the public Tournament Scene, used for open-rank tournaments).
+CREATE TABLE IF NOT EXISTS tournament_brackets (
+    guild_id INTEGER NOT NULL,
+    bracket TEXT NOT NULL
+        CHECK (bracket IN ('4digit', '5digit', '6digit', 'scene')),
+    staff_role_id INTEGER,
+    posts_channel_id INTEGER,
+    lft_channel_id INTEGER,
+    ping_role_id INTEGER,
+    PRIMARY KEY (guild_id, bracket)
 );
 
 CREATE TABLE IF NOT EXISTS tournaments (
@@ -139,14 +146,25 @@ CREATE TABLE IF NOT EXISTS tournaments (
             'finished',
             'cancelled'
         )),
-    channel_id INTEGER,
-    message_id INTEGER,
     reminded_24h INTEGER NOT NULL DEFAULT 0,
     reminded_1h INTEGER NOT NULL DEFAULT 0,
     created_by INTEGER NOT NULL,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- A tournament can be announced in several channels (one per rank
+-- bracket it covers), so every announcement message is stored here.
+CREATE TABLE IF NOT EXISTS tournament_posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tournament_id INTEGER NOT NULL
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    bracket TEXT NOT NULL,
+    channel_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    UNIQUE (tournament_id, bracket)
+);
+
+-- The lineup: one row per registered player.
 CREATE TABLE IF NOT EXISTS tournament_entries (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     tournament_id INTEGER NOT NULL
@@ -154,6 +172,7 @@ CREATE TABLE IF NOT EXISTS tournament_entries (
     osu_id INTEGER NOT NULL,
     osu_username TEXT NOT NULL,
     team_name TEXT,
+    sort_order INTEGER NOT NULL DEFAULT 0,
     round_reached TEXT,
     placement INTEGER,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,

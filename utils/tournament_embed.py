@@ -5,7 +5,7 @@ from datetime import datetime
 
 import discord
 
-from utils.tournaments import format_rank_range
+from utils.tournaments import format_rank_range, lineup_display
 
 
 def discord_timestamp(value: str, style: str) -> str:
@@ -16,8 +16,16 @@ def discord_timestamp(value: str, style: str) -> str:
     return f"<t:{int(moment.timestamp())}:{style}>"
 
 
-def build_tournament_embed(row: sqlite3.Row) -> discord.Embed:
-    """Build the public announcement embed for a tournament row."""
+def build_tournament_embed(
+    row: sqlite3.Row,
+    entries: list[sqlite3.Row] | None = None,
+) -> discord.Embed:
+    """
+    Build the public announcement embed for a tournament row.
+
+    `entries` is the stored lineup; pass it whenever the post is
+    created or refreshed so the lineup is always up to date.
+    """
 
     cancelled = row["status"] == "cancelled"
 
@@ -71,6 +79,36 @@ def build_tournament_embed(row: sqlite3.Row) -> discord.Embed:
             ),
             inline=False,
         )
+
+    if not cancelled:
+        count, chunks, hidden = lineup_display(
+            entries or [],
+            row["team_size"],
+        )
+
+        noun = "players" if row["team_size"] == 1 else "teams"
+
+        if not chunks:
+            embed.add_field(
+                name="Lineup",
+                value="No lineup announced yet.",
+                inline=False,
+            )
+        else:
+            if hidden:
+                chunks[-1] += f"\n*…and {hidden} more {noun}*"
+
+            for index, chunk in enumerate(chunks):
+                embed.add_field(
+                    # Zero-width space: Discord needs a field name.
+                    name=(
+                        f"Lineup ({count} {noun})"
+                        if index == 0
+                        else "\u200b"
+                    ),
+                    value=chunk,
+                    inline=False,
+                )
 
     links = []
 

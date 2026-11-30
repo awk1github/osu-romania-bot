@@ -140,9 +140,12 @@ Discord Bot/
 
 | Command | Description |
 |---------|-------------|
-| `/tournament setup` | Set the tournament manager role and the announcement channel (Administrator only). |
-| `/tournament create` | Post a tournament announcement (managers and administrators). |
-| `/tournament cancel` | Cancel a tournament and mark its post as cancelled (managers and administrators). |
+| `/tournament setup` | Configure a rank bracket (4 Digit+, 5 Digit, 6 Digit or the public Tournament Scene): posts channel, staff role, ping role and LFT channel (Administrator only). |
+| `/tournament config` | Show how every bracket is configured (Administrator only). |
+| `/tournament create` | Post a tournament announcement in the channel of every rank bracket it covers (staff of those brackets and administrators). Open-rank tournaments are administrators only. |
+| `/tournament lineup` | Add or edit a tournament's lineup; every announcement post updates automatically (staff of the bracket(s) and administrators). |
+| `/tournament cancel` | Cancel a tournament and mark all its posts as cancelled (staff of the bracket(s) and administrators). |
+| `/tournament pings` | Opt in or out of a bracket's tournament pings. |
 
 ---
 

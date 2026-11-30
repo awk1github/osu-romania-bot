@@ -1,4 +1,5 @@
 import os
+import sqlite3
 from datetime import datetime, timezone
 
 import discord
@@ -8,12 +9,83 @@ from dotenv import load_dotenv
 
 from utils import tournaments as db
 from utils.embeds import EmbedFactory
+from utils.osu_api import OsuAPI
 from utils.tournament_embed import build_tournament_embed
 
 load_dotenv()
 
 GUILD_ID = int(os.getenv("GUILD_ID"))
 
+BRACKET_CHOICES = [
+    app_commands.Choice(name=label, value=key)
+    for key, label in db.BRACKET_LABELS.items()
+]
+
+
+# --------------------------------------------------
+# PERMISSION HELPERS
+# --------------------------------------------------
+
+def member_staff_brackets(member: discord.Member) -> set[str]:
+    """Brackets for which the member holds the staff role."""
+
+    return db.staff_brackets(
+        member.guild.id,
+        [role.id for role in member.roles],
+    )
+
+
+def member_can_manage(
+    member: discord.Member,
+    needed_brackets: list[str],
+) -> bool:
+    return db.can_manage(
+        is_admin=member.guild_permissions.administrator,
+        staff_of=member_staff_brackets(member),
+        needed=needed_brackets,
+    )
+
+
+def tournament_brackets(row: sqlite3.Row) -> list[str]:
+    return db.brackets_for_range(row["rank_min"], row["rank_max"])
+
+
+def missing_post_permissions(
+    channel: discord.TextChannel,
+    guild: discord.Guild,
+) -> str | None:
+    """Describe the permissions the bot lacks in a channel."""
+
+    permissions = channel.permissions_for(guild.me)
+
+    required = {
+        "view_channel": "View Channel",
+        "send_messages": "Send Messages",
+        "embed_links": "Embed Links",
+    }
+
+    missing = [
+        label
+        for attribute, label in required.items()
+        if not getattr(permissions, attribute)
+    ]
+
+    return ", ".join(missing) if missing else None
+
+
+async def server_only(interaction: discord.Interaction) -> None:
+    await interaction.response.send_message(
+        embed=EmbedFactory.error(
+            "Server Only",
+            "This command can only be used inside a server.",
+        ),
+        ephemeral=True,
+    )
+
+
+# --------------------------------------------------
+# CREATE MODAL
+# --------------------------------------------------
 
 class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
     name_input = discord.ui.TextInput(
@@ -67,16 +139,13 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
         interaction: discord.Interaction,
     ) -> None:
         guild = interaction.guild
+        member = interaction.user
 
-        if guild is None:
-            await interaction.response.send_message(
-                embed=EmbedFactory.error(
-                    "Server Only",
-                    "This command can only be used inside a server.",
-                ),
-                ephemeral=True,
-            )
+        if guild is None or not isinstance(member, discord.Member):
+            await server_only(interaction)
             return
+
+        # ---- read and validate what was typed ----------------------
 
         try:
             format_text, team_size = db.parse_format(
@@ -117,36 +186,71 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
             )
             return
 
-        await interaction.response.defer(ephemeral=True)
+        # ---- which channels does this tournament go to? ------------
 
-        settings = db.get_settings(guild.id)
+        targets = db.brackets_for_range(rank_min, rank_max)
+        covered = ", ".join(db.bracket_label(b) for b in targets)
 
-        channel = None
-
-        if settings is not None and settings["announce_channel_id"]:
-            channel = guild.get_channel(
-                settings["announce_channel_id"]
-            )
-
-        if channel is None:
-            channel = interaction.channel
-
-        permissions = channel.permissions_for(guild.me)
-
-        if not (
-            permissions.send_messages and permissions.embed_links
-        ):
-            await interaction.followup.send(
+        if not member_can_manage(member, targets):
+            await interaction.response.send_message(
                 embed=EmbedFactory.error(
-                    "Missing Channel Permission",
+                    "Outside Your Range",
                     (
-                        f"I need **Send Messages** and **Embed "
-                        f"Links** in <#{channel.id}>."
+                        "You can only create tournaments inside the "
+                        "rank range(s) you are staff of. "
+                        f"This tournament covers: **{covered}**."
                     ),
                 ),
                 ephemeral=True,
             )
             return
+
+        config = db.get_brackets(guild.id)
+
+        channels: dict[str, discord.TextChannel] = {}
+        problems: list[str] = []
+
+        for bracket in targets:
+            settings = config.get(bracket)
+            label = db.bracket_label(bracket)
+
+            channel = (
+                guild.get_channel(settings["posts_channel_id"])
+                if settings and settings["posts_channel_id"]
+                else None
+            )
+
+            if not isinstance(channel, discord.TextChannel):
+                problems.append(
+                    f"**{label}**: no posts channel is set up "
+                    "(an administrator needs to run "
+                    "`/tournament setup`)."
+                )
+                continue
+
+            missing = missing_post_permissions(channel, guild)
+
+            if missing:
+                problems.append(
+                    f"{channel.mention}: I am missing **{missing}**."
+                )
+                continue
+
+            channels[bracket] = channel
+
+        if problems:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Could Not Create Tournament",
+                    "\n".join(problems),
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+
+        # ---- save and post -----------------------------------------
 
         tournament_id = db.create_tournament(
             db.NewTournament(
@@ -162,45 +266,73 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
                 forum_url=forum_url,
                 sheet_url=sheet_url,
                 signup_url=signup_url,
-                created_by=interaction.user.id,
+                created_by=member.id,
             )
         )
 
         row = db.get_tournament(tournament_id, guild.id)
+        embed = build_tournament_embed(row)
+
+        sent: list[tuple[str, discord.Message]] = []
 
         try:
-            message = await channel.send(
-                embed=build_tournament_embed(row)
-            )
+            for bracket, channel in channels.items():
+                role_id = config[bracket]["ping_role_id"]
+                role = guild.get_role(role_id) if role_id else None
+
+                message = await channel.send(
+                    content=role.mention if role else None,
+                    embed=embed,
+                    allowed_mentions=(
+                        discord.AllowedMentions(roles=[role])
+                        if role
+                        else discord.AllowedMentions.none()
+                    ),
+                )
+                sent.append((bracket, message))
 
         except (discord.Forbidden, discord.HTTPException):
-            # Do not leave a tournament in the database
-            # that nobody can see.
+            # Do not leave half a tournament behind.
+            for _, message in sent:
+                try:
+                    await message.delete()
+                except discord.HTTPException:
+                    pass
+
             db.delete_tournament(tournament_id)
 
             await interaction.followup.send(
                 embed=EmbedFactory.error(
                     "Could Not Post Tournament",
-                    "Discord refused the announcement message, "
-                    "so nothing was saved. Please try again.",
+                    "Discord refused one of the announcement "
+                    "messages, so nothing was saved. "
+                    "Please try again.",
                 ),
                 ephemeral=True,
             )
             return
 
-        db.set_post_location(
-            tournament_id,
-            channel.id,
-            message.id,
+        for bracket, message in sent:
+            db.add_post(
+                tournament_id,
+                bracket,
+                message.channel.id,
+                message.id,
+            )
+
+        links = "\n".join(
+            f"• {db.bracket_label(bracket)}: {message.jump_url}"
+            for bracket, message in sent
         )
 
         await interaction.followup.send(
             embed=EmbedFactory.success(
                 "Tournament Created",
                 (
-                    f"**{row['name']}** is now live as "
-                    f"tournament **#{tournament_id}**: "
-                    f"{message.jump_url}"
+                    f"**{row['name']}** is now tournament "
+                    f"**#{tournament_id}**.\n\n{links}\n\n"
+                    f"Add the lineup later with "
+                    f"`/tournament lineup`."
                 ),
             ),
             ephemeral=True,
@@ -233,6 +365,174 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
             )
 
 
+# --------------------------------------------------
+# LINEUP MODAL
+# --------------------------------------------------
+
+class LineupModal(discord.ui.Modal, title="Edit lineup"):
+    def __init__(
+        self,
+        cog: "Tournaments",
+        row: sqlite3.Row,
+        current_text: str,
+    ) -> None:
+        super().__init__()
+
+        self.cog = cog
+        self.tournament_id = row["id"]
+        self.team_size = row["team_size"]
+
+        if self.team_size == 1:
+            label = "Lineup (one player per line)"
+            placeholder = "Player one\nPlayer two\nPlayer three"
+        else:
+            label = "Lineup (Team: player1, player2)"
+            placeholder = (
+                "Team name: player1, player2\n"
+                "Other team: player3, player4"
+            )
+
+        # Created here (not on the class) because the label and
+        # placeholder depend on the tournament.
+        self.lineup_input = discord.ui.TextInput(
+            label=label,
+            placeholder=placeholder,
+            style=discord.TextStyle.paragraph,
+            default=current_text or None,
+            required=False,
+            max_length=db.LINEUP_EDITOR_LIMIT,
+        )
+
+        self.add_item(self.lineup_input)
+
+    async def on_submit(
+        self,
+        interaction: discord.Interaction,
+    ) -> None:
+        guild = interaction.guild
+
+        if guild is None:
+            await server_only(interaction)
+            return
+
+        # Looking up players can take a while.
+        await interaction.response.defer(ephemeral=True)
+
+        text = self.lineup_input.value or ""
+
+        row = db.get_tournament(self.tournament_id, guild.id)
+
+        if row is None or row["status"] == "cancelled":
+            await interaction.followup.send(
+                embed=EmbedFactory.error(
+                    "Tournament Unavailable",
+                    "This tournament no longer exists or was "
+                    "cancelled.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        try:
+            parsed = db.parse_lineup_text(text, self.team_size)
+
+            names = [
+                name for line in parsed for name in line.names
+            ]
+
+            resolved, unresolved = await db.resolve_players(
+                names,
+                OsuAPI.get_user,
+            )
+
+            if unresolved:
+                shown = ", ".join(f"`{name}`" for name in unresolved)
+
+                raise db.TournamentInputError(
+                    "I could not find these osu! players: "
+                    f"{shown}. Check the spelling."
+                )
+
+            entries = db.build_entries(parsed, resolved)
+
+        except db.TournamentInputError as error:
+            await interaction.followup.send(
+                embed=EmbedFactory.error(
+                    "Lineup Not Saved",
+                    f"{error}\n\nNothing was changed. "
+                    "Your text is below so you can fix it and "
+                    "run `/tournament lineup` again.",
+                ),
+                ephemeral=True,
+            )
+
+            # The modal closes on submit, so give the text back.
+            if text and len(text) <= 1900:
+                await interaction.followup.send(
+                    f"```\n{text}\n```",
+                    ephemeral=True,
+                )
+
+            return
+
+        db.replace_lineup(self.tournament_id, entries)
+
+        updated, failed = await self.cog.refresh_posts(guild, row)
+
+        saved = db.get_entries(self.tournament_id)
+        count, _, _ = db.lineup_display(saved, self.team_size)
+        noun = "players" if self.team_size == 1 else "teams"
+
+        note = f"Updated **{updated}** announcement post(s)."
+
+        if failed:
+            note += (
+                f"\n⚠️ I could not update **{failed}** post(s) "
+                "(deleted, or I lost access to the channel)."
+            )
+
+        await interaction.followup.send(
+            embed=EmbedFactory.success(
+                "Lineup Saved",
+                (
+                    f"**{row['name']}** now has **{count}** "
+                    f"{noun}.\n{note}"
+                ),
+            ),
+            ephemeral=True,
+        )
+
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+    ) -> None:
+        print(
+            "[TOURNAMENTS] Lineup modal error: "
+            f"{type(error).__name__}: {error}"
+        )
+
+        embed = EmbedFactory.error(
+            "Unexpected Error",
+            "Something went wrong while saving the lineup.",
+        )
+
+        if interaction.response.is_done():
+            await interaction.followup.send(
+                embed=embed,
+                ephemeral=True,
+            )
+        else:
+            await interaction.response.send_message(
+                embed=embed,
+                ephemeral=True,
+            )
+
+
+# --------------------------------------------------
+# COG
+# --------------------------------------------------
+
 class Tournaments(commands.Cog):
     tournament = app_commands.Group(
         name="tournament",
@@ -245,141 +545,302 @@ class Tournaments(commands.Cog):
         db.ensure_tables()
 
     # --------------------------------------------------
-    # PERMISSIONS
+    # SHARED
     # --------------------------------------------------
 
-    async def ensure_manager(
+    async def refresh_posts(
+        self,
+        guild: discord.Guild,
+        row: sqlite3.Row,
+    ) -> tuple[int, int]:
+        """
+        Re-render every announcement post of a tournament.
+
+        Returns (updated, failed).
+        """
+
+        embed = build_tournament_embed(
+            row,
+            db.get_entries(row["id"]),
+        )
+
+        updated = 0
+        failed = 0
+
+        for post in db.get_posts(row["id"]):
+            channel = guild.get_channel(post["channel_id"])
+
+            if not isinstance(channel, discord.TextChannel):
+                failed += 1
+                continue
+
+            try:
+                await channel.get_partial_message(
+                    post["message_id"]
+                ).edit(embed=embed)
+                updated += 1
+
+            except (
+                discord.NotFound,
+                discord.Forbidden,
+                discord.HTTPException,
+            ):
+                failed += 1
+
+        return updated, failed
+
+    async def load_manageable(
         self,
         interaction: discord.Interaction,
-    ) -> bool:
+        tournament_id: int,
+    ) -> sqlite3.Row | None:
         """
-        Allow administrators and members with the tournament
-        manager role. Sends the error message itself and returns
-        False when the member is not allowed.
+        Fetch a tournament the member may manage. Sends the error
+        message itself and returns None when that is not possible.
         """
 
         guild = interaction.guild
         member = interaction.user
 
         if guild is None or not isinstance(member, discord.Member):
+            await server_only(interaction)
+            return None
+
+        row = db.get_tournament(tournament_id, guild.id)
+
+        if row is None:
             await interaction.response.send_message(
                 embed=EmbedFactory.error(
-                    "Server Only",
-                    "This command can only be used inside a server.",
+                    "Tournament Not Found",
+                    f"There is no tournament #{tournament_id} "
+                    "on this server.",
                 ),
                 ephemeral=True,
             )
-            return False
+            return None
 
-        if member.guild_permissions.administrator:
-            return True
-
-        settings = db.get_settings(guild.id)
-
-        if (
-            settings is None
-            or not settings["manager_role_id"]
-        ):
+        if not member_can_manage(member, tournament_brackets(row)):
             await interaction.response.send_message(
                 embed=EmbedFactory.error(
-                    "Tournaments Not Set Up",
-                    "An administrator needs to run "
-                    "`/tournament setup` first.",
+                    "Missing Permission",
+                    "You can only manage tournaments inside the "
+                    "rank range(s) you are staff of.",
                 ),
                 ephemeral=True,
             )
-            return False
+            return None
 
-        if any(
-            role.id == settings["manager_role_id"]
-            for role in member.roles
-        ):
-            return True
+        return row
 
-        await interaction.response.send_message(
-            embed=EmbedFactory.error(
-                "Missing Permission",
-                "Only tournament managers and administrators "
-                "can use this command.",
-            ),
-            ephemeral=True,
-        )
-        return False
+    async def tournament_autocomplete(
+        self,
+        interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[int]]:
+        guild = interaction.guild
+        member = interaction.user
+
+        if guild is None or not isinstance(member, discord.Member):
+            return []
+
+        is_admin = member.guild_permissions.administrator
+        staff_of = member_staff_brackets(member)
+
+        choices: list[app_commands.Choice[int]] = []
+
+        for row in db.search_tournaments(guild.id, current):
+            if not db.can_manage(
+                is_admin=is_admin,
+                staff_of=staff_of,
+                needed=tournament_brackets(row),
+            ):
+                continue
+
+            choices.append(
+                app_commands.Choice(
+                    name=f"#{row['id']} {row['name']}"[:100],
+                    value=row["id"],
+                )
+            )
+
+            if len(choices) >= 25:
+                break
+
+        return choices
 
     # --------------------------------------------------
-    # SETUP
+    # SETUP (administrators)
     # --------------------------------------------------
 
     @tournament.command(
         name="setup",
-        description="Set the tournament manager role and channel.",
+        description="Configure a rank bracket's channels and roles.",
     )
     @app_commands.describe(
-        manager_role="Members with this role can manage tournaments.",
-        channel="Channel where tournaments are announced.",
+        bracket="The rank bracket to configure.",
+        posts_channel="Channel where its tournaments are announced.",
+        staff_role="Staff of this bracket (not used for the Scene).",
+        ping_role="Role members can opt in to for pings.",
+        lft_channel="Looking-for-team channel (used by a later update).",
     )
+    @app_commands.choices(bracket=BRACKET_CHOICES)
     @app_commands.default_permissions(administrator=True)
     @app_commands.checks.has_permissions(administrator=True)
-    async def setup_tournaments(
+    async def setup_bracket(
         self,
         interaction: discord.Interaction,
-        manager_role: discord.Role,
-        channel: discord.TextChannel,
+        bracket: app_commands.Choice[str],
+        posts_channel: discord.TextChannel,
+        staff_role: discord.Role | None = None,
+        ping_role: discord.Role | None = None,
+        lft_channel: discord.TextChannel | None = None,
     ) -> None:
         guild = interaction.guild
 
         if guild is None:
+            await server_only(interaction)
+            return
+
+        key = bracket.value
+
+        if key == db.SCENE and staff_role is not None:
             await interaction.response.send_message(
                 embed=EmbedFactory.error(
-                    "Server Only",
-                    "This command can only be used inside a server.",
+                    "No Staff Role Needed",
+                    "Open tournaments in the Tournament Scene are "
+                    "managed by administrators only.",
                 ),
                 ephemeral=True,
             )
             return
 
-        if manager_role.is_default():
-            await interaction.response.send_message(
-                embed=EmbedFactory.error(
-                    "Invalid Role",
-                    "The `@everyone` role cannot be the manager role.",
-                ),
-                ephemeral=True,
-            )
-            return
+        for role in (staff_role, ping_role):
+            if role is not None and role.is_default():
+                await interaction.response.send_message(
+                    embed=EmbedFactory.error(
+                        "Invalid Role",
+                        "The `@everyone` role cannot be used here.",
+                    ),
+                    ephemeral=True,
+                )
+                return
 
-        permissions = channel.permissions_for(guild.me)
-
-        if not (
-            permissions.send_messages and permissions.embed_links
+        if ping_role is not None and (
+            ping_role.managed or ping_role >= guild.me.top_role
         ):
             await interaction.response.send_message(
                 embed=EmbedFactory.error(
-                    "Missing Channel Permission",
+                    "Role Too High",
                     (
-                        f"I need **Send Messages** and **Embed "
-                        f"Links** in {channel.mention}."
+                        f"I cannot give out {ping_role.mention}. "
+                        "Move my bot role above it first."
                     ),
                 ),
                 ephemeral=True,
             )
             return
 
-        db.save_settings(guild.id, manager_role.id, channel.id)
+        missing = missing_post_permissions(posts_channel, guild)
+
+        if missing:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Missing Channel Permission",
+                    f"In {posts_channel.mention} I am missing "
+                    f"**{missing}**.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        db.save_bracket(
+            guild.id,
+            key,
+            staff_role_id=staff_role.id if staff_role else None,
+            posts_channel_id=posts_channel.id,
+            lft_channel_id=lft_channel.id if lft_channel else None,
+            ping_role_id=ping_role.id if ping_role else None,
+        )
 
         await interaction.response.send_message(
             embed=EmbedFactory.success(
-                "Tournaments Configured",
-                (
-                    f"**Manager role:** {manager_role.mention}\n"
-                    f"**Announcement channel:** {channel.mention}"
+                f"{db.bracket_label(key)} Configured",
+                self.describe_bracket(
+                    guild,
+                    db.get_brackets(guild.id)[key],
                 ),
             ),
             ephemeral=True,
         )
 
+    @tournament.command(
+        name="config",
+        description="Show how every rank bracket is configured.",
+    )
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.checks.has_permissions(administrator=True)
+    async def show_config(
+        self,
+        interaction: discord.Interaction,
+    ) -> None:
+        guild = interaction.guild
+
+        if guild is None:
+            await server_only(interaction)
+            return
+
+        config = db.get_brackets(guild.id)
+
+        embed = EmbedFactory.info("Tournament Setup")
+
+        for key, label in db.BRACKET_LABELS.items():
+            settings = config.get(key)
+
+            embed.add_field(
+                name=label,
+                value=(
+                    self.describe_bracket(guild, settings)
+                    if settings
+                    else "Not configured yet."
+                ),
+                inline=False,
+            )
+
+        await interaction.response.send_message(
+            embed=embed,
+            ephemeral=True,
+        )
+
+    def describe_bracket(
+        self,
+        guild: discord.Guild,
+        settings: sqlite3.Row,
+    ) -> str:
+        def mention_channel(channel_id: int | None) -> str:
+            return f"<#{channel_id}>" if channel_id else "not set"
+
+        def mention_role(role_id: int | None) -> str:
+            return f"<@&{role_id}>" if role_id else "not set"
+
+        lines = [
+            f"**Posts channel:** "
+            f"{mention_channel(settings['posts_channel_id'])}",
+            f"**Ping role:** {mention_role(settings['ping_role_id'])}",
+            f"**LFT channel:** "
+            f"{mention_channel(settings['lft_channel_id'])}",
+        ]
+
+        if settings["bracket"] != db.SCENE:
+            lines.insert(
+                0,
+                f"**Staff role:** "
+                f"{mention_role(settings['staff_role_id'])}",
+            )
+
+        return "\n".join(lines)
+
     # --------------------------------------------------
-    # CREATE
+    # CREATE (staff of the range, administrators)
     # --------------------------------------------------
 
     @tournament.command(
@@ -399,7 +860,26 @@ class Tournaments(commands.Cog):
         beginner_friendly: bool = False,
         start: str | None = None,
     ) -> None:
-        if not await self.ensure_manager(interaction):
+        member = interaction.user
+
+        if interaction.guild is None or not isinstance(
+            member, discord.Member
+        ):
+            await server_only(interaction)
+            return
+
+        if not (
+            member.guild_permissions.administrator
+            or member_staff_brackets(member)
+        ):
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Missing Permission",
+                    "Only tournament staff and administrators can "
+                    "create tournaments.",
+                ),
+                ephemeral=True,
+            )
             return
 
         start_date = None
@@ -436,37 +916,76 @@ class Tournaments(commands.Cog):
         )
 
     # --------------------------------------------------
+    # LINEUP
+    # --------------------------------------------------
+
+    @tournament.command(
+        name="lineup",
+        description="Add or edit a tournament's lineup.",
+    )
+    @app_commands.describe(
+        tournament_id="Pick the tournament from the list.",
+    )
+    async def lineup(
+        self,
+        interaction: discord.Interaction,
+        tournament_id: int,
+    ) -> None:
+        row = await self.load_manageable(interaction, tournament_id)
+
+        if row is None:
+            return
+
+        if row["status"] == "cancelled":
+            await interaction.response.send_message(
+                embed=EmbedFactory.warning(
+                    "Tournament Cancelled",
+                    f"Tournament #{tournament_id} was cancelled, "
+                    "so its lineup cannot be edited.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        current = db.lineup_to_text(
+            db.get_entries(tournament_id),
+            row["team_size"],
+        )
+
+        if len(current) > db.LINEUP_EDITOR_LIMIT:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Lineup Too Large",
+                    "This lineup is too long for the editor "
+                    f"({db.LINEUP_EDITOR_LIMIT} characters).",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.send_modal(
+            LineupModal(self, row, current)
+        )
+
+    # --------------------------------------------------
     # CANCEL
     # --------------------------------------------------
 
     @tournament.command(
         name="cancel",
-        description="Cancel a tournament and mark its post as cancelled.",
+        description="Cancel a tournament and mark its posts as cancelled.",
     )
     @app_commands.describe(
-        tournament_id="The number shown in the post footer.",
+        tournament_id="Pick the tournament from the list.",
     )
     async def cancel(
         self,
         interaction: discord.Interaction,
         tournament_id: int,
     ) -> None:
-        if not await self.ensure_manager(interaction):
-            return
-
-        guild = interaction.guild
-
-        row = db.get_tournament(tournament_id, guild.id)
+        row = await self.load_manageable(interaction, tournament_id)
 
         if row is None:
-            await interaction.response.send_message(
-                embed=EmbedFactory.error(
-                    "Tournament Not Found",
-                    f"There is no tournament #{tournament_id} "
-                    "on this server.",
-                ),
-                ephemeral=True,
-            )
             return
 
         if row["status"] == "cancelled":
@@ -484,46 +1003,156 @@ class Tournaments(commands.Cog):
 
         db.cancel_tournament(tournament_id)
 
-        updated_post = False
-
-        if row["channel_id"] and row["message_id"]:
-            channel = guild.get_channel(row["channel_id"])
-
-            if isinstance(channel, discord.abc.Messageable):
-                try:
-                    message = await channel.fetch_message(
-                        row["message_id"]
-                    )
-                    await message.edit(
-                        embed=build_tournament_embed(
-                            db.get_tournament(
-                                tournament_id,
-                                guild.id,
-                            )
-                        )
-                    )
-                    updated_post = True
-
-                except (
-                    discord.NotFound,
-                    discord.Forbidden,
-                    discord.HTTPException,
-                ):
-                    pass
-
-        note = (
-            "The announcement post was updated."
-            if updated_post
-            else "I could not update the announcement post "
-            "(it may have been deleted)."
+        guild = interaction.guild
+        updated, failed = await self.refresh_posts(
+            guild,
+            db.get_tournament(tournament_id, guild.id),
         )
+
+        note = f"Updated **{updated}** announcement post(s)."
+
+        if failed:
+            note += (
+                f"\n⚠️ I could not update **{failed}** post(s) "
+                "(deleted, or I lost access to the channel)."
+            )
 
         await interaction.followup.send(
             embed=EmbedFactory.success(
                 "Tournament Cancelled",
                 f"**{row['name']}** (#{tournament_id}) has been "
-                f"cancelled. {note}",
+                f"cancelled.\n{note}",
             ),
+            ephemeral=True,
+        )
+
+    @cancel.autocomplete("tournament_id")
+    @lineup.autocomplete("tournament_id")
+    async def tournament_id_autocomplete(
+        self,
+        interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[int]]:
+        return await self.tournament_autocomplete(
+            interaction,
+            current,
+        )
+
+    # --------------------------------------------------
+    # PINGS (everyone, opt-in)
+    # --------------------------------------------------
+
+    @tournament.command(
+        name="pings",
+        description="Opt in or out of tournament pings.",
+    )
+    @app_commands.describe(
+        bracket="Which tournament pings to switch on or off.",
+    )
+    @app_commands.choices(bracket=BRACKET_CHOICES)
+    async def pings(
+        self,
+        interaction: discord.Interaction,
+        bracket: app_commands.Choice[str],
+    ) -> None:
+        guild = interaction.guild
+        member = interaction.user
+
+        if guild is None or not isinstance(member, discord.Member):
+            await server_only(interaction)
+            return
+
+        key = bracket.value
+        label = db.bracket_label(key)
+        settings = db.get_brackets(guild.id).get(key)
+
+        role = (
+            guild.get_role(settings["ping_role_id"])
+            if settings and settings["ping_role_id"]
+            else None
+        )
+
+        if role is None:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Pings Not Available",
+                    f"There is no ping role set up for **{label}** "
+                    "yet.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        # Digit brackets are private, so only people who can see
+        # the bracket's channel may opt in.
+        if key != db.SCENE:
+            channel = (
+                guild.get_channel(settings["posts_channel_id"])
+                if settings["posts_channel_id"]
+                else None
+            )
+
+            if (
+                channel is None
+                or not channel.permissions_for(member).view_channel
+            ):
+                await interaction.response.send_message(
+                    embed=EmbedFactory.error(
+                        "No Access",
+                        f"You can only get **{label}** pings if "
+                        "you have access to that rank range.",
+                    ),
+                    ephemeral=True,
+                )
+                return
+
+        if role.managed or role >= guild.me.top_role:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Cannot Change Role",
+                    "I cannot give out that role. Please tell an "
+                    "administrator.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        try:
+            if role in member.roles:
+                await member.remove_roles(
+                    role,
+                    reason="Tournament pings opt-out",
+                )
+                title = "Pings Off"
+                text = (
+                    f"You will no longer be pinged for **{label}** "
+                    "tournaments."
+                )
+            else:
+                await member.add_roles(
+                    role,
+                    reason="Tournament pings opt-in",
+                )
+                title = "Pings On"
+                text = (
+                    f"You will now be pinged for **{label}** "
+                    "tournaments. Run the command again to turn "
+                    "it off."
+                )
+
+        except (discord.Forbidden, discord.HTTPException):
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Cannot Change Role",
+                    "Discord refused the role change. Please tell "
+                    "an administrator.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.send_message(
+            embed=EmbedFactory.success(title, text),
             ephemeral=True,
         )
 

@@ -1,17 +1,21 @@
 """
-Tournament helpers: input parsing and database access.
+Tournament helpers: rank brackets, input parsing, lineups and
+database access.
 
-This module deliberately does not import discord, so the parsing
-rules can be tested on their own.
+This module deliberately does not import discord, so the rules can
+be tested on their own.
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
 import sqlite3
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from init_db import DATABASE_PATH, SCHEMA
@@ -21,6 +25,9 @@ LOCAL_TIMEZONE = ZoneInfo("Europe/Bucharest")
 
 MAX_TEAM_SIZE = 8
 
+# Extra players allowed per team on top of the team size (substitutes).
+MAX_SUBSTITUTES = 2
+
 DATE_FORMATS = (
     "%d.%m.%Y %H:%M",
     "%d/%m/%Y %H:%M",
@@ -29,9 +36,94 @@ DATE_FORMATS = (
 
 DATE_HELP = "DD.MM.YYYY HH:MM (Romania time), e.g. 20.12.2026 20:00"
 
+# Discord limits a modal text box to 4000 characters.
+LINEUP_EDITOR_LIMIT = 4000
+
+# Room for the lineup inside one announcement embed. An embed field
+# holds 1024 characters; the rest is left for the "...and N more"
+# line that is added to the last block.
+LINEUP_FIELD_LIMIT = 950
+LINEUP_MAX_FIELDS = 4
+
 
 class TournamentInputError(ValueError):
     """Raised when a manager typed something we cannot use."""
+
+
+# --------------------------------------------------
+# RANK BRACKETS
+# --------------------------------------------------
+
+SCENE = "scene"
+
+# key: (label, lowest rank number, highest rank number or None)
+DIGIT_BRACKETS: dict[str, tuple[str, int, int | None]] = {
+    "4digit": ("4 Digit+", 1, 9_999),
+    "5digit": ("5 Digit", 10_000, 99_999),
+    "6digit": ("6 Digit", 100_000, None),
+}
+
+BRACKET_LABELS: dict[str, str] = {
+    **{key: value[0] for key, value in DIGIT_BRACKETS.items()},
+    SCENE: "Tournament Scene (open)",
+}
+
+
+def bracket_label(bracket: str) -> str:
+    return BRACKET_LABELS.get(bracket, bracket)
+
+
+def brackets_for_range(
+    rank_min: int | None,
+    rank_max: int | None,
+) -> list[str]:
+    """
+    Return the brackets a tournament has to be announced in.
+
+    A tournament with no rank limit is open and goes to the public
+    Tournament Scene. Otherwise it goes to every digit bracket its
+    range overlaps.
+    """
+
+    if rank_min is None and rank_max is None:
+        return [SCENE]
+
+    low = rank_min if rank_min is not None else 1
+    high = rank_max
+
+    result = []
+
+    for key, (_, bracket_low, bracket_high) in DIGIT_BRACKETS.items():
+        reaches_up = high is None or high >= bracket_low
+        reaches_down = bracket_high is None or low <= bracket_high
+
+        if reaches_up and reaches_down:
+            result.append(key)
+
+    return result
+
+
+def can_manage(
+    *,
+    is_admin: bool,
+    staff_of: set[str],
+    needed: Iterable[str],
+) -> bool:
+    """
+    Administrators can manage everything. Staff can manage a
+    tournament only when they are staff of every bracket it covers.
+    Open (Scene) tournaments are administrators only.
+    """
+
+    if is_admin:
+        return True
+
+    needed_set = set(needed)
+
+    if not needed_set or SCENE in needed_set:
+        return False
+
+    return needed_set <= staff_of
 
 
 # --------------------------------------------------
@@ -61,43 +153,127 @@ def ensure_tables() -> None:
 
     with connect() as connection:
         connection.executescript(SCHEMA)
+
+        # Databases created by an earlier version of the tournament
+        # tables lack this column, and CREATE TABLE IF NOT EXISTS
+        # does not add it.
+        columns = {
+            row["name"]
+            for row in connection.execute(
+                "PRAGMA table_info(tournament_entries)"
+            )
+        }
+
+        if "sort_order" not in columns:
+            connection.execute(
+                """
+                ALTER TABLE tournament_entries
+                ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0
+                """
+            )
+
         connection.commit()
 
 
-def get_settings(guild_id: int) -> sqlite3.Row | None:
+# ---- bracket configuration -------------------------------------------
+
+def get_brackets(guild_id: int) -> dict[str, sqlite3.Row]:
     with connect() as connection:
-        return connection.execute(
+        rows = connection.execute(
             """
-            SELECT guild_id, manager_role_id, announce_channel_id
-            FROM tournament_settings
+            SELECT *
+            FROM tournament_brackets
             WHERE guild_id = ?
             """,
             (guild_id,),
-        ).fetchone()
+        ).fetchall()
+
+    return {row["bracket"]: row for row in rows}
 
 
-def save_settings(
+def save_bracket(
     guild_id: int,
-    manager_role_id: int,
-    announce_channel_id: int,
+    bracket: str,
+    *,
+    staff_role_id: int | None = None,
+    posts_channel_id: int | None = None,
+    lft_channel_id: int | None = None,
+    ping_role_id: int | None = None,
 ) -> None:
+    """
+    Create or update a bracket. Values left as None keep whatever
+    was configured before.
+    """
+
+    if bracket not in BRACKET_LABELS:
+        raise ValueError(f"Unknown bracket: {bracket}")
+
     with connect() as connection:
         connection.execute(
             """
-            INSERT INTO tournament_settings (
+            INSERT INTO tournament_brackets (
                 guild_id,
-                manager_role_id,
-                announce_channel_id
+                bracket,
+                staff_role_id,
+                posts_channel_id,
+                lft_channel_id,
+                ping_role_id
             )
-            VALUES (?, ?, ?)
-            ON CONFLICT(guild_id) DO UPDATE SET
-                manager_role_id = excluded.manager_role_id,
-                announce_channel_id = excluded.announce_channel_id
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(guild_id, bracket) DO UPDATE SET
+                staff_role_id = COALESCE(
+                    excluded.staff_role_id, staff_role_id
+                ),
+                posts_channel_id = COALESCE(
+                    excluded.posts_channel_id, posts_channel_id
+                ),
+                lft_channel_id = COALESCE(
+                    excluded.lft_channel_id, lft_channel_id
+                ),
+                ping_role_id = COALESCE(
+                    excluded.ping_role_id, ping_role_id
+                )
             """,
-            (guild_id, manager_role_id, announce_channel_id),
+            (
+                guild_id,
+                bracket,
+                staff_role_id,
+                posts_channel_id,
+                lft_channel_id,
+                ping_role_id,
+            ),
         )
         connection.commit()
 
+
+def staff_brackets(
+    guild_id: int,
+    role_ids: Iterable[int],
+) -> set[str]:
+    """Brackets for which one of the given roles is the staff role."""
+
+    ids = list(role_ids)
+
+    if not ids:
+        return set()
+
+    placeholders = ",".join("?" for _ in ids)
+
+    with connect() as connection:
+        rows = connection.execute(
+            f"""
+            SELECT bracket
+            FROM tournament_brackets
+            WHERE guild_id = ?
+              AND staff_role_id IN ({placeholders})
+            """,
+            (guild_id, *ids),
+        ).fetchall()
+
+    return {row["bracket"] for row in rows}
+
+
+# ---- tournaments ---------------------------------------------------------
 
 @dataclass(slots=True)
 class NewTournament:
@@ -164,23 +340,6 @@ def create_tournament(tournament: NewTournament) -> int:
         return int(cursor.lastrowid)
 
 
-def set_post_location(
-    tournament_id: int,
-    channel_id: int,
-    message_id: int,
-) -> None:
-    with connect() as connection:
-        connection.execute(
-            """
-            UPDATE tournaments
-            SET channel_id = ?, message_id = ?
-            WHERE id = ?
-            """,
-            (channel_id, message_id, tournament_id),
-        )
-        connection.commit()
-
-
 def get_tournament(
     tournament_id: int,
     guild_id: int,
@@ -194,6 +353,55 @@ def get_tournament(
             """,
             (tournament_id, guild_id),
         ).fetchone()
+
+
+def search_tournaments(
+    guild_id: int,
+    text: str = "",
+    limit: int = 50,
+) -> list[sqlite3.Row]:
+    """
+    Tournaments that can still be managed (not cancelled or
+    finished), newest first.
+
+    `text` matches the name or the id. Text starting with `#`
+    (like `#12`) matches the id only.
+    """
+
+    cleaned = text.strip()
+    id_only = cleaned.startswith("#")
+    cleaned = cleaned.lstrip("#").strip()
+
+    pattern = (
+        "%"
+        + cleaned.replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
+        + "%"
+    )
+
+    with connect() as connection:
+        return connection.execute(
+            """
+            SELECT *
+            FROM tournaments
+            WHERE guild_id = ?
+              AND status IN ('registration', 'ongoing')
+              AND (
+                  (? = 0 AND name LIKE ? ESCAPE '\\')
+                  OR CAST(id AS TEXT) = ?
+              )
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (
+                guild_id,
+                int(id_only),
+                pattern,
+                cleaned,
+                limit,
+            ),
+        ).fetchall()
 
 
 def delete_tournament(tournament_id: int) -> None:
@@ -218,6 +426,401 @@ def cancel_tournament(tournament_id: int) -> None:
             (tournament_id,),
         )
         connection.commit()
+
+
+# ---- posts ---------------------------------------------------------------
+
+def add_post(
+    tournament_id: int,
+    bracket: str,
+    channel_id: int,
+    message_id: int,
+) -> None:
+    with connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO tournament_posts (
+                tournament_id,
+                bracket,
+                channel_id,
+                message_id
+            )
+            VALUES (?, ?, ?, ?)
+            """,
+            (tournament_id, bracket, channel_id, message_id),
+        )
+        connection.commit()
+
+
+def get_posts(tournament_id: int) -> list[sqlite3.Row]:
+    with connect() as connection:
+        return connection.execute(
+            """
+            SELECT *
+            FROM tournament_posts
+            WHERE tournament_id = ?
+            ORDER BY id
+            """,
+            (tournament_id,),
+        ).fetchall()
+
+
+# --------------------------------------------------
+# LINEUPS
+# --------------------------------------------------
+
+USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_\-\[\] ]{1,15}$")
+
+
+@dataclass(slots=True)
+class ParsedLine:
+    team_name: str | None
+    names: list[str]
+
+
+@dataclass(slots=True)
+class LineupEntry:
+    osu_id: int
+    osu_username: str
+    team_name: str | None
+
+
+def normalize_name(name: str) -> str:
+    """osu! treats underscores and spaces in usernames the same."""
+
+    return " ".join(name.replace("_", " ").lower().split())
+
+
+def parse_lineup_text(
+    text: str,
+    team_size: int,
+) -> list[ParsedLine]:
+    """
+    Parse the text a manager typed into the lineup editor.
+
+    1v1:   one username per line (commas also work).
+    Teams: `Team name: player1, player2`, one team per line.
+    """
+
+    lines: list[ParsedLine] = []
+    team_names_seen: set[str] = set()
+
+    for number, raw in enumerate(text.splitlines(), start=1):
+        line = raw.strip()
+
+        if not line:
+            continue
+
+        if team_size == 1:
+            names = [part.strip() for part in line.split(",")]
+            team_name = None
+
+            for name in names:
+                _check_username(name, number)
+                lines.append(ParsedLine(None, [name]))
+
+            continue
+
+        if ":" not in line:
+            raise TournamentInputError(
+                f"Line {number} needs a team name, like "
+                "`Team name: player1, player2`."
+            )
+
+        team_name, _, players = line.partition(":")
+        team_name = " ".join(team_name.split())
+
+        if not 1 <= len(team_name) <= 40:
+            raise TournamentInputError(
+                f"Line {number}: team names must be 1-40 characters."
+            )
+
+        if team_name.lower() in team_names_seen:
+            raise TournamentInputError(
+                f"Line {number}: the team **{team_name}** is "
+                "listed twice. Put all its players on one line."
+            )
+
+        team_names_seen.add(team_name.lower())
+
+        names = [
+            part.strip() for part in players.split(",") if part.strip()
+        ]
+
+        maximum = team_size + MAX_SUBSTITUTES
+
+        if not 1 <= len(names) <= maximum:
+            raise TournamentInputError(
+                f"Line {number}: team **{team_name}** needs between "
+                f"1 and {maximum} players "
+                f"({team_size} plus up to {MAX_SUBSTITUTES} "
+                "substitutes)."
+            )
+
+        for name in names:
+            _check_username(name, number)
+
+        lines.append(ParsedLine(team_name, names))
+
+    return lines
+
+
+def _check_username(name: str, line_number: int) -> None:
+    if not USERNAME_PATTERN.match(name):
+        raise TournamentInputError(
+            f"Line {line_number}: `{name or ' '}` is not a valid "
+            "osu! username."
+        )
+
+
+def lineup_to_text(
+    entries: Iterable[sqlite3.Row | LineupEntry],
+    team_size: int,
+) -> str:
+    """Turn a stored lineup back into editor text."""
+
+    entries = list(entries)
+
+    if team_size == 1:
+        return "\n".join(entry["osu_username"] for entry in entries)
+
+    return "\n".join(
+        f"{team}: {', '.join(names)}"
+        for team, names in _group_teams(entries)
+    )
+
+
+def _group_teams(
+    entries: list[Any],
+) -> list[tuple[str, list[str]]]:
+    """Group entries by team, keeping the order they first appear."""
+
+    teams: dict[str, list[str]] = {}
+
+    for entry in entries:
+        team = entry["team_name"] or "No team"
+        teams.setdefault(team, []).append(entry["osu_username"])
+
+    return list(teams.items())
+
+
+async def resolve_players(
+    names: Iterable[str],
+    api_lookup: Callable[[str], Awaitable[dict[str, Any] | None]],
+    *,
+    concurrency: int = 4,
+) -> tuple[dict[str, tuple[int, str]], list[str]]:
+    """
+    Turn usernames into (osu_id, canonical username).
+
+    Linked accounts and the county database are checked first, so
+    only unknown players cost an osu! API request.
+
+    Returns (resolved, unresolved) where `resolved` is keyed by the
+    normalized name.
+    """
+
+    wanted: dict[str, str] = {}
+
+    for name in names:
+        wanted.setdefault(normalize_name(name), name.strip())
+
+    resolved: dict[str, tuple[int, str]] = {}
+
+    if wanted:
+        keys = list(wanted)
+        placeholders = ",".join("?" for _ in keys)
+
+        with connect() as connection:
+            for table in ("osu_accounts", "osu_counties"):
+                try:
+                    rows = connection.execute(
+                        f"""
+                        SELECT osu_id, osu_username
+                        FROM {table}
+                        WHERE lower(replace(osu_username, '_', ' '))
+                              IN ({placeholders})
+                        """,
+                        keys,
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    # The table does not exist on a fresh database.
+                    continue
+
+                for row in rows:
+                    key = normalize_name(row["osu_username"])
+                    resolved.setdefault(
+                        key,
+                        (int(row["osu_id"]), row["osu_username"]),
+                    )
+
+    missing = [key for key in wanted if key not in resolved]
+    semaphore = asyncio.Semaphore(concurrency)
+
+    async def lookup(key: str) -> None:
+        async with semaphore:
+            user = await api_lookup(wanted[key])
+
+        if user and user.get("id") and user.get("username"):
+            resolved[key] = (int(user["id"]), str(user["username"]))
+
+    await asyncio.gather(*(lookup(key) for key in missing))
+
+    unresolved = [
+        wanted[key] for key in wanted if key not in resolved
+    ]
+
+    return resolved, unresolved
+
+
+def build_entries(
+    parsed: list[ParsedLine],
+    resolved: dict[str, tuple[int, str]],
+) -> list[LineupEntry]:
+    """Combine parsed lines and resolved players into entries."""
+
+    entries: list[LineupEntry] = []
+    seen: dict[int, str] = {}
+
+    for line in parsed:
+        for name in line.names:
+            osu_id, username = resolved[normalize_name(name)]
+
+            if osu_id in seen:
+                raise TournamentInputError(
+                    f"**{username}** appears more than once "
+                    "in the lineup."
+                )
+
+            seen[osu_id] = username
+            entries.append(LineupEntry(osu_id, username, line.team_name))
+
+    return entries
+
+
+def get_entries(tournament_id: int) -> list[sqlite3.Row]:
+    with connect() as connection:
+        return connection.execute(
+            """
+            SELECT *
+            FROM tournament_entries
+            WHERE tournament_id = ?
+            ORDER BY sort_order, id
+            """,
+            (tournament_id,),
+        ).fetchall()
+
+
+def replace_lineup(
+    tournament_id: int,
+    entries: list[LineupEntry],
+) -> None:
+    """
+    Make the stored lineup match `entries`.
+
+    Players who stay keep their row, so results saved later
+    (round reached, placement) are not lost when a lineup is edited.
+    """
+
+    with connect() as connection:
+        existing = {
+            row["osu_id"]
+            for row in connection.execute(
+                """
+                SELECT osu_id
+                FROM tournament_entries
+                WHERE tournament_id = ?
+                """,
+                (tournament_id,),
+            )
+        }
+
+        keep = {entry.osu_id for entry in entries}
+
+        for osu_id in existing - keep:
+            connection.execute(
+                """
+                DELETE FROM tournament_entries
+                WHERE tournament_id = ? AND osu_id = ?
+                """,
+                (tournament_id, osu_id),
+            )
+
+        for order, entry in enumerate(entries):
+            connection.execute(
+                """
+                INSERT INTO tournament_entries (
+                    tournament_id,
+                    osu_id,
+                    osu_username,
+                    team_name,
+                    sort_order
+                )
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(tournament_id, osu_id) DO UPDATE SET
+                    osu_username = excluded.osu_username,
+                    team_name = excluded.team_name,
+                    sort_order = excluded.sort_order
+                """,
+                (
+                    tournament_id,
+                    entry.osu_id,
+                    entry.osu_username,
+                    entry.team_name,
+                    order,
+                ),
+            )
+
+        connection.commit()
+
+
+def lineup_display(
+    entries: Iterable[Any],
+    team_size: int,
+) -> tuple[int, list[str], int]:
+    """
+    Prepare a lineup for an embed.
+
+    Returns (count, chunks, hidden): `count` is the number of
+    players (1v1) or teams, `chunks` are blocks of text that each
+    fit in one embed field, and `hidden` is how many lines did not
+    fit.
+    """
+
+    entries = list(entries)
+
+    if team_size == 1:
+        lines = [entry["osu_username"] for entry in entries]
+    else:
+        lines = [
+            f"**{team}** — {', '.join(names)}"
+            for team, names in _group_teams(entries)
+        ]
+
+    chunks: list[str] = []
+    current: list[str] = []
+    length = 0
+    shown = 0
+
+    for line in lines:
+        added = len(line) + (1 if current else 0)
+
+        if length + added > LINEUP_FIELD_LIMIT:
+            chunks.append("\n".join(current))
+            current, length = [], 0
+            added = len(line)
+
+            if len(chunks) >= LINEUP_MAX_FIELDS:
+                break
+
+        current.append(line)
+        length += added
+        shown += 1
+
+    if current and len(chunks) < LINEUP_MAX_FIELDS:
+        chunks.append("\n".join(current))
+
+    return len(lines), chunks, len(lines) - shown
 
 
 # --------------------------------------------------
