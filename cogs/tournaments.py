@@ -1,3 +1,4 @@
+import asyncio
 import os
 import sqlite3
 from datetime import datetime, timezone
@@ -15,6 +16,7 @@ from utils.tournament_embed import (
     build_tournament_embed,
     discord_timestamp,
 )
+from utils import tournament_import as importer
 from utils import tournament_social as social
 from views.tournament import (
     FollowButton,
@@ -616,6 +618,7 @@ class Tournaments(commands.Cog):
 
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        self.import_lock = asyncio.Lock()
         db.ensure_tables()
 
     async def cog_load(self) -> None:
@@ -1533,6 +1536,318 @@ class Tournaments(commands.Cog):
             interaction,
             current,
         )
+
+    # --------------------------------------------------
+    # IMPORT / HISTORY
+    # --------------------------------------------------
+
+    @tournament.command(
+        name="import",
+        description="Import a past tournament from its Google Sheet (admins).",
+    )
+    @app_commands.describe(
+        sheet_url="Public Google Sheet of the tournament (mp links inside).",
+        name="Tournament name, e.g. 6 Digit World Cup 2025.",
+    )
+    async def import_sheet(
+        self,
+        interaction: discord.Interaction,
+        sheet_url: str,
+        name: app_commands.Range[str, 3, 100],
+    ) -> None:
+        member = interaction.user
+        guild = interaction.guild
+
+        if guild is None or not isinstance(member, discord.Member):
+            await server_only(interaction)
+            return
+
+        if not member.guild_permissions.administrator:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "No Permission",
+                    "Only administrators can import tournaments.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        api_key = os.getenv("GOOGLE_API_KEY")
+
+        if not api_key:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Google API Key Missing",
+                    "Add `GOOGLE_API_KEY=...` to the bot's `.env` "
+                    "(a Google Cloud API key with the Google Sheets "
+                    "API enabled) and restart the bot.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if self.import_lock.locked():
+            await interaction.response.send_message(
+                embed=EmbedFactory.warning(
+                    "Import Running",
+                    "Another import is still running. Wait for it "
+                    "to finish first.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+
+        async with self.import_lock:
+            try:
+                embed = await self.run_import(
+                    interaction,
+                    guild,
+                    sheet_url,
+                    name,
+                    api_key,
+                )
+            except importer.SheetImportError as error:
+                embed = EmbedFactory.error("Import Failed", str(error))
+            except Exception as error:
+                print(
+                    "[TOURNAMENTS] Import error: "
+                    f"{type(error).__name__}: {error}"
+                )
+                embed = EmbedFactory.error(
+                    "Import Failed",
+                    "Something went wrong during the import. "
+                    "Nothing was saved for the matches that were "
+                    "not finished; you can run it again safely.",
+                )
+
+        try:
+            await interaction.followup.send(embed=embed, ephemeral=True)
+        except discord.HTTPException:
+            # The interaction token lasts 15 minutes; a long import
+            # can outlive it.
+            if interaction.channel is not None:
+                await interaction.channel.send(
+                    content=member.mention,
+                    embed=embed,
+                    allowed_mentions=discord.AllowedMentions(
+                        users=[member]
+                    ),
+                )
+
+    async def run_import(
+        self,
+        interaction: discord.Interaction,
+        guild: discord.Guild,
+        sheet_url: str,
+        name: str,
+        api_key: str,
+    ) -> discord.Embed:
+        sheet_id = importer.parse_sheet_id(sheet_url)
+        title, links = await importer.read_sheet(sheet_id, api_key)
+
+        if not links:
+            raise importer.SheetImportError(
+                "I found no osu! match links in that sheet."
+            )
+
+        if len(links) > importer.MAX_MATCHES:
+            raise importer.SheetImportError(
+                f"That sheet has {len(links)} match links; the limit "
+                f"for one import is {importer.MAX_MATCHES}."
+            )
+
+        known = importer.known_player_ids()
+        summaries = []
+        skipped = 0
+        failed: list[int] = []
+
+        for index, (tab, match_id) in enumerate(links, start=1):
+            if index % 20 == 0:
+                try:
+                    await interaction.edit_original_response(
+                        embed=EmbedFactory.info(
+                            "Importing…",
+                            f"Match {index}/{len(links)} of "
+                            f"**{name}**.",
+                        )
+                    )
+                except discord.HTTPException:
+                    pass
+
+            data = await importer.fetch_match(
+                match_id,
+                OsuAPI.api_get,
+            )
+
+            if data is None:
+                failed.append(match_id)
+                await asyncio.sleep(0.4)
+                continue
+
+            summary = importer.summarize_match(
+                data,
+                stage=tab,
+                qualifier=importer.is_qualifier_tab(tab),
+                known_ids=known,
+            )
+
+            if summary is None:
+                skipped += 1
+            else:
+                summary.mp_id = match_id
+                summaries.append(summary)
+
+            await asyncio.sleep(0.4)
+
+        if not summaries:
+            return EmbedFactory.warning(
+                "Nothing To Import",
+                f"Read **{len(links)}** match links from "
+                f"*{title}*, but none had Romanian players"
+                + (
+                    f" ({len(failed)} could not be fetched)."
+                    if failed
+                    else "."
+                ),
+            )
+
+        existing = importer.find_imported(guild.id, name)
+
+        tournament_id = (
+            existing["id"]
+            if existing
+            else importer.create_imported(
+                guild.id,
+                name,
+                sheet_url,
+                interaction.user.id,
+            )
+        )
+
+        stats = importer.store_matches(tournament_id, summaries)
+
+        lines = [
+            f"**{name}** is tournament **#{tournament_id}** "
+            f"({'updated' if existing else 'new'}).",
+            "",
+            f"• Match links in the sheet: **{len(links)}**",
+            f"• Matches saved (with Romanian players): "
+            f"**{stats['matches']}**",
+            f"• Maps stored: **{stats['games']}**",
+            f"• Romanian players found: **{stats['players']}**",
+            f"• Skipped (no Romanian player / no maps): **{skipped}**",
+        ]
+
+        if failed:
+            shown = ", ".join(str(item) for item in failed[:10])
+            more = f" and {len(failed) - 10} more" if len(failed) > 10 else ""
+            lines.append(
+                f"• ⚠️ Could not fetch **{len(failed)}**: "
+                f"{shown}{more}. Run the import again to retry."
+            )
+
+        lines.append("")
+        lines.append("Check it with `/tournament history`.")
+
+        return EmbedFactory.success("Tournament Imported", "\n".join(lines))
+
+    @tournament.command(
+        name="history",
+        description="Show the tournaments a player has played in.",
+    )
+    @app_commands.describe(
+        player="osu! username (leave empty for yourself).",
+    )
+    async def history(
+        self,
+        interaction: discord.Interaction,
+        player: str | None = None,
+    ) -> None:
+        if player:
+            found = importer.find_player(player)
+
+            if found is None:
+                await interaction.response.send_message(
+                    embed=EmbedFactory.info(
+                        "No History",
+                        f"I have no tournament history for "
+                        f"**{player}** yet.",
+                    ),
+                    ephemeral=True,
+                )
+                return
+
+            osu_id, username = found["osu_id"], found["osu_username"]
+
+        else:
+            account = db.get_linked_account(interaction.user.id)
+
+            if account is None:
+                await interaction.response.send_message(
+                    embed=EmbedFactory.error(
+                        "Not Linked",
+                        "Link your osu! account with `/link`, or give "
+                        "an osu! username.",
+                    ),
+                    ephemeral=True,
+                )
+                return
+
+            osu_id, username = account["osu_id"], account["osu_username"]
+
+        items = importer.player_history(osu_id)
+
+        if not items:
+            await interaction.response.send_message(
+                embed=EmbedFactory.info(
+                    "No History",
+                    f"I have no tournament history for "
+                    f"**{username}** yet.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        lines = []
+
+        for item in items[:15]:
+            parts = [f"**{item.name}**"]
+
+            if item.first_played:
+                try:
+                    parts.append(
+                        discord_timestamp(item.first_played, "d")
+                    )
+                except ValueError:
+                    pass
+
+            if item.team:
+                parts.append(item.team)
+
+            if item.matches:
+                parts.append(
+                    f"{item.matches} match(es), "
+                    f"{item.wins}W-{item.losses}L"
+                )
+
+            if item.qualifier:
+                parts.append("qualifiers")
+
+            lines.append("• " + " — ".join(parts))
+
+        embed = EmbedFactory.info(
+            f"Tournament History — {username}",
+            "\n".join(lines),
+        )
+
+        embed.set_footer(
+            text=f"{len(items)} tournament(s) • "
+            "from imported and hosted tournaments"
+        )
+
+        await interaction.response.send_message(embed=embed)
 
     # --------------------------------------------------
     # PINGS (everyone, opt-in)

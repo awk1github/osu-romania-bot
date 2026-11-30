@@ -152,7 +152,10 @@ CREATE TABLE IF NOT EXISTS tournaments (
     reminded_24h INTEGER NOT NULL DEFAULT 0,
     reminded_1h INTEGER NOT NULL DEFAULT 0,
     created_by INTEGER NOT NULL,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- 1 for tournaments added with /tournament import (history of
+    -- tournaments that were not hosted through the bot).
+    imported INTEGER NOT NULL DEFAULT 0
 );
 
 -- A tournament can be announced in several channels (one per rank
@@ -189,7 +192,39 @@ CREATE TABLE IF NOT EXISTS tournament_matches (
     mp_id INTEGER NOT NULL,
     stage TEXT,
     played_at TEXT,
+    -- Lobby title, e.g. 'RSC2: (Team A) vs (Team B)'.
+    name TEXT,
+    -- 'match' (two sides, a winner) or 'qualifier' (scores only).
+    kind TEXT NOT NULL DEFAULT 'match',
+    team_a TEXT,
+    team_b TEXT,
+    points_a INTEGER,
+    points_b INTEGER,
     UNIQUE (tournament_id, mp_id)
+);
+
+-- The players who actually played in a match. side is 'a' or 'b'
+-- (NULL in qualifier lobbies).
+CREATE TABLE IF NOT EXISTS tournament_match_players (
+    match_id INTEGER NOT NULL
+        REFERENCES tournament_matches (id) ON DELETE CASCADE,
+    osu_id INTEGER NOT NULL,
+    osu_username TEXT NOT NULL,
+    country_code TEXT,
+    side TEXT,
+    PRIMARY KEY (match_id, osu_id)
+);
+
+-- One row per map played. winner is 'a', 'b' or NULL (tie/unknown).
+CREATE TABLE IF NOT EXISTS tournament_match_games (
+    match_id INTEGER NOT NULL
+        REFERENCES tournament_matches (id) ON DELETE CASCADE,
+    game_id INTEGER NOT NULL,
+    beatmap_id INTEGER NOT NULL,
+    mods TEXT,
+    winner TEXT,
+    played_at TEXT,
+    PRIMARY KEY (match_id, game_id)
 );
 
 CREATE TABLE IF NOT EXISTS tournament_match_scores (
@@ -244,6 +279,9 @@ ON tournaments (status, registration_deadline);
 
 CREATE INDEX IF NOT EXISTS idx_tournament_entries_osu_id
 ON tournament_entries (osu_id);
+
+CREATE INDEX IF NOT EXISTS idx_tournament_match_players_osu_id
+ON tournament_match_players (osu_id);
 
 CREATE INDEX IF NOT EXISTS idx_tournament_match_scores_osu_id
 ON tournament_match_scores (osu_id);
