@@ -22,6 +22,7 @@ from utils import tournament_import as importer
 from utils import tournament_sheet as sheet
 from utils import tournament_stats as stats
 from utils import tournament_wiki as wiki_data
+from utils import tournament_skill as skill
 from utils import tournament_social as social
 from views.tournament import (
     FollowButton,
@@ -3064,6 +3065,106 @@ class Tournaments(commands.Cog):
             embed=profile_embed(profile),
             view=ProfileView(profile),
         )
+
+    # --------------------------------------------------
+    # SKILL RATING
+    # --------------------------------------------------
+
+    @app_commands.command(
+        name="tournament-skill",
+        description="A player's tournament skill rating.",
+    )
+    @app_commands.describe(
+        player="osu! username (leave empty for yourself).",
+    )
+    async def tournament_skill(
+        self,
+        interaction: discord.Interaction,
+        player: str | None = None,
+    ) -> None:
+        if player:
+            found = importer.find_player(player)
+
+            if found is None:
+                await interaction.response.send_message(
+                    embed=EmbedFactory.info(
+                        "No Rating",
+                        f"I have no tournament scores for **{player}** yet.",
+                    ),
+                    ephemeral=True,
+                )
+                return
+
+            osu_id, username = found["osu_id"], found["osu_username"]
+
+        else:
+            account = db.get_linked_account(interaction.user.id)
+
+            if account is None:
+                await interaction.response.send_message(
+                    embed=EmbedFactory.error(
+                        "Not Linked",
+                        "Link your osu! account with `/link`, or give "
+                        "an osu! username.",
+                    ),
+                    ephemeral=True,
+                )
+                return
+
+            osu_id, username = account["osu_id"], account["osu_username"]
+
+        await interaction.response.defer()
+
+        everyone = await asyncio.to_thread(skill.ratings)
+        rating = everyone.get(osu_id)
+
+        if rating is None:
+            await interaction.followup.send(
+                embed=EmbedFactory.info(
+                    "No Rating Yet",
+                    f"**{username}** has no scores on maps that enough "
+                    f"other players also played "
+                    f"(at least {skill.MIN_PLAYERS_PER_MAP}). More "
+                    "imported tournaments change that.",
+                )
+            )
+            return
+
+        lines = [
+            f"# {rating.rating}"
+            + (" *(provisional)*" if rating.provisional else ""),
+            f"Average player: **{skill.CENTER}** · "
+            f"+{skill.SPREAD} is one step above the field.",
+            f"Based on **{rating.scores}** scores.",
+        ]
+
+        if rating.provisional:
+            lines.append(
+                f"Fewer than {skill.PROVISIONAL_BELOW} scores: the "
+                "rating stays near the average until there is more data."
+            )
+
+        mods = sorted(
+            (item for item in rating.mods.items() if item[1][0] >= 3),
+            key=lambda item: -item[1][1],
+        )
+
+        if mods:
+            lines += ["", "**Compared to their own level, by mod**"]
+            lines += [
+                f"`{bucket:>4}` {change:+.1f}% ({count} scores)"
+                for bucket, (count, change) in mods[:8]
+            ]
+
+        lines += [
+            "",
+            "Scores are compared with everyone who played the same map "
+            "with the same mods, in any tournament, and strong fields "
+            "count for more than weak ones.",
+        ]
+
+        embed = EmbedFactory.info(f"Skill Rating — {username}", "\n".join(lines))
+        await interaction.followup.send(embed=embed)
 
     # --------------------------------------------------
     # WIKI
