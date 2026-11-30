@@ -219,6 +219,22 @@ CREATE TABLE IF NOT EXISTS tournament_stages (
     PRIMARY KEY (tournament_id, stage)
 );
 
+-- Extra information an administrator adds to a tournament's wiki page
+-- (/tournament wiki-edit). Winner and runner-up override what the
+-- bot works out from the final match.
+CREATE TABLE IF NOT EXISTS tournament_wiki (
+    tournament_id INTEGER PRIMARY KEY
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    description TEXT,
+    host TEXT,
+    winner TEXT,
+    runner_up TEXT,
+    -- JSON list of [label, url] pairs.
+    links TEXT,
+    updated_by INTEGER,
+    updated_at TEXT
+);
+
 -- The players who actually played in a match. side is 'a' or 'b'
 -- (NULL in qualifier lobbies).
 CREATE TABLE IF NOT EXISTS tournament_match_players (

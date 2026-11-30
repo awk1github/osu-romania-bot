@@ -20,6 +20,7 @@ from utils.tournament_embed import (
 from utils import tournament_import as importer
 from utils import tournament_sheet as sheet
 from utils import tournament_stats as stats
+from utils import tournament_wiki as wiki_data
 from utils import tournament_social as social
 from views.tournament import (
     FollowButton,
@@ -763,6 +764,219 @@ def tournament_detail_embed(
         )
 
     return embed
+
+
+def _participant_finish(
+    participant: wiki_data.Participant,
+    teams: int | None,
+) -> str:
+    if participant.placement == 1:
+        return "🥇 Winner"
+
+    if participant.placement == 2:
+        return "🥈 Runner-up"
+
+    if participant.round_reached:
+        return f"Reached {participant.round_reached}"
+
+    return ""
+
+
+def wiki_embed(page: wiki_data.Wiki) -> discord.Embed:
+    row = page.tournament
+
+    embed = discord.Embed(
+        title=f"📖 {row['name']}",
+        description=page.description or None,
+        color=discord.Color.gold(),
+    )
+
+    facts = []
+
+    if page.host:
+        facts.append(f"**Host:** {page.host}")
+
+    format_label = importer.bracket_label(
+        row["bracket_type"],
+        bool(row["group_stage"]),
+    )
+
+    if format_label:
+        facts.append(f"**Format:** {format_label}")
+    elif not row["imported"]:
+        facts.append(f"**Format:** {row['format']}")
+
+    if not row["imported"] and row["team_size"] > 1:
+        facts.append(f"**Team size:** {row['team_size']}")
+
+    if row["teams"]:
+        facts.append(f"**Field size:** {row['teams']}")
+
+    if not row["imported"]:
+        facts.append(
+            "**Rank range:** "
+            + db.format_rank_range(row["rank_min"], row["rank_max"])
+        )
+
+    when = row["start_date"] or row["registration_deadline"]
+
+    if when:
+        try:
+            facts.append(f"**Date:** {discord_timestamp(when, 'D')}")
+        except ValueError:
+            pass
+
+    if not row["imported"]:
+        facts.append(f"**Status:** {row['status'].title()}")
+
+    if facts:
+        embed.add_field(
+            name="Details",
+            value="\n".join(facts),
+            inline=False,
+        )
+
+    for title, name, players, medal in (
+        ("🥇 Winner", page.winner, page.winner_players, "winner"),
+        ("🥈 Runner-up", page.runner_up, page.runner_up_players, "runner"),
+    ):
+        if not name:
+            continue
+
+        value = f"**{name}**"
+
+        if players:
+            value += "\n🇷🇴 " + ", ".join(players)
+
+        embed.add_field(name=title, value=value[:1024], inline=True)
+
+    if page.stages:
+        embed.add_field(
+            name="Stages",
+            value=", ".join(
+                f"{stage} ({count})" for stage, count in page.stages
+            )[:1024],
+            inline=False,
+        )
+
+    # Romanian players, grouped by team.
+    groups: dict[str, list[wiki_data.Participant]] = {}
+
+    for participant in page.participants:
+        key = participant.team or participant.username
+        groups.setdefault(key, []).append(participant)
+
+    lines = []
+
+    for key, members in groups.items():
+        names = ", ".join(member.username for member in members)
+        finish = next(
+            (
+                text
+                for text in (
+                    _participant_finish(member, row["teams"])
+                    for member in members
+                )
+                if text
+            ),
+            "",
+        )
+
+        head = (
+            f"**{key}** — {names}"
+            if members[0].team
+            else f"**{names}**"
+        )
+        lines.append(head + (f" · {finish}" if finish else ""))
+
+    chunks = stats.chunk_lines(lines)
+
+    for index, chunk in enumerate(chunks[:3]):
+        embed.add_field(
+            name=(
+                "🇷🇴 Romanian players"
+                if index == 0
+                else "🇷🇴 Romanian players (cont.)"
+            ),
+            value=chunk,
+            inline=False,
+        )
+
+    shown = sum(chunk.count("\n") + 1 for chunk in chunks[:3])
+
+    if len(lines) > shown:
+        embed.add_field(
+            name="…",
+            value=f"and {len(lines) - shown} more team(s).",
+            inline=False,
+        )
+
+    links = []
+
+    for label, url in (
+        ("Forum post", row["forum_url"]),
+        ("Sheet", row["sheet_url"]),
+        ("Sign-up", row["signup_url"]),
+    ):
+        if url:
+            links.append(f"[{label}]({url})")
+
+    links.extend(f"[{label}]({url})" for label, url in page.links)
+
+    if links:
+        embed.add_field(
+            name="Links",
+            value=" · ".join(links)[:1024],
+            inline=False,
+        )
+
+    footer = []
+
+    if page.matches:
+        footer.append(f"{page.matches} matches · {page.maps} maps stored")
+
+    if page.winner_manual:
+        footer.append("winner set by an admin")
+
+    if footer:
+        embed.set_footer(text=" • ".join(footer))
+
+    return embed
+
+
+def wiki_index_embed(
+    entries: list,
+) -> discord.Embed:
+    lines = []
+
+    for row, winner in entries:
+        parts = [f"**{row['name']}**"]
+        when = row["start_date"] or row["registration_deadline"]
+
+        if when:
+            try:
+                parts.append(discord_timestamp(when, "d"))
+            except ValueError:
+                pass
+
+        if winner:
+            parts.append(f"🥇 {winner}")
+
+        lines.append("• " + " — ".join(parts))
+
+    embed = discord.Embed(
+        title="📖 Tournament Wiki",
+        description="\n".join(lines)
+        or "No tournaments yet. Admins can add past ones with "
+        "`/tournament import`.",
+        color=discord.Color.gold(),
+    )
+    embed.set_footer(
+        text="Open one with /tournament-wiki and pick its name."
+    )
+
+    return embed
+
 
 
 class TournamentPicker(discord.ui.Select):
@@ -1988,6 +2202,7 @@ class Tournaments(commands.Cog):
                 ),
                 known_ids=known,
                 listed=scan.listed_for(link, known_names, id_names),
+                keep_all=True,
             )
 
             if summary is None:
@@ -2005,7 +2220,7 @@ class Tournaments(commands.Cog):
             return EmbedFactory.warning(
                 "Nothing To Import",
                 f"Read **{len(links)}** match links from "
-                f"*{title}*, but none had Romanian players"
+                f"*{title}*, but none had finished osu!standard maps"
                 + (
                     f" ({len(failed)} could not be fetched)."
                     if failed
@@ -2048,11 +2263,12 @@ class Tournaments(commands.Cog):
             f"({'updated' if existing else 'new'}).",
             "",
             f"• Match links in the sheet: **{len(links)}**",
-            f"• Matches saved (with Romanian players): "
-            f"**{stats['matches']}**",
+            f"• Matches saved: **{stats['matches']}** "
+            f"(**{stats['romanian_matches']}** with Romanian players)",
             f"• Maps stored: **{stats['games']}**",
             f"• Romanian players found: **{stats['players']}**",
-            f"• Skipped (no Romanian player / no maps): **{skipped}**",
+            f"• Skipped (no finished maps / not osu!standard): "
+            f"**{skipped}**",
             f"• Players found in the team list: **{len(scan.roster)}**",
             f"• Listed for a match without playing: **{listed_only}**",
         ]
@@ -2178,14 +2394,13 @@ class Tournaments(commands.Cog):
                     + (f" of {item.teams} teams" if item.teams else "")
                 )
 
-            if item.matches:
-                parts.append(
-                    f"{item.matches} match(es), "
-                    f"{item.wins}W-{item.losses}L"
-                )
-
-            if item.qualifier:
-                parts.append("qualifiers")
+            if (
+                item.qualifier
+                and not item.matches
+                and not item.round_reached
+                and not item.placement
+            ):
+                parts.append("did not get past qualifiers")
 
             lines.append("• " + " — ".join(parts))
 
@@ -2336,6 +2551,215 @@ class Tournaments(commands.Cog):
             embed=profile_embed(profile),
             view=ProfileView(profile),
         )
+
+    # --------------------------------------------------
+    # WIKI
+    # --------------------------------------------------
+
+    @app_commands.command(
+        name="tournament-wiki",
+        description="Details, winners and Romanian players of a tournament.",
+    )
+    @app_commands.describe(
+        tournament="Tournament to look up (leave empty to list them).",
+    )
+    async def tournament_wiki(
+        self,
+        interaction: discord.Interaction,
+        tournament: int | None = None,
+    ) -> None:
+        guild = interaction.guild
+
+        if guild is None:
+            await server_only(interaction)
+            return
+
+        if tournament is None:
+            await interaction.response.send_message(
+                embed=wiki_index_embed(wiki_data.index(guild.id)),
+            )
+            return
+
+        row = wiki_data.get(guild.id, tournament)
+
+        if row is None:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Not Found",
+                    "I could not find that tournament. Pick one from "
+                    "the suggestions.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.send_message(
+            embed=wiki_embed(wiki_data.build(row)),
+        )
+
+    @tournament.command(
+        name="wiki-edit",
+        description="Edit a tournament's wiki page (admins).",
+    )
+    @app_commands.describe(
+        tournament="Tournament to edit.",
+        name="New name.",
+        description="About the tournament (use - to clear).",
+        host="Who hosted it (use - to clear).",
+        winner="Winner, if the bot cannot work it out (use - to clear).",
+        runner_up="Runner-up (use - to clear).",
+        teams="Number of teams or players.",
+        bracket="Bracket type.",
+        group_stage="There was a group stage.",
+        link_label="Name of a link to add, e.g. Stream VOD.",
+        link_url="Address of the link to add.",
+        remove_link="Name of a link to remove.",
+    )
+    @app_commands.choices(
+        bracket=[
+            app_commands.Choice(name=label, value=key)
+            for key, (label, _) in importer.BRACKET_TYPES.items()
+        ]
+    )
+    async def wiki_edit(
+        self,
+        interaction: discord.Interaction,
+        tournament: int,
+        name: str | None = None,
+        description: str | None = None,
+        host: str | None = None,
+        winner: str | None = None,
+        runner_up: str | None = None,
+        teams: int | None = None,
+        bracket: str | None = None,
+        group_stage: bool | None = None,
+        link_label: str | None = None,
+        link_url: str | None = None,
+        remove_link: str | None = None,
+    ) -> None:
+        member = interaction.user
+        guild = interaction.guild
+
+        if guild is None or not isinstance(member, discord.Member):
+            await server_only(interaction)
+            return
+
+        if not member.guild_permissions.administrator:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "No Permission",
+                    "Only administrators can edit the wiki.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        problem = wiki_data.check_edit(
+            name=name,
+            description=description,
+            host=host,
+            winner=winner,
+            runner_up=runner_up,
+            teams=teams,
+            link_label=link_label,
+            remove_link=remove_link,
+        )
+
+        if problem:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error("Invalid Value", problem),
+                ephemeral=True,
+            )
+            return
+
+        row = wiki_data.get(guild.id, tournament)
+
+        if row is None:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Not Found",
+                    "I could not find that tournament.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if bool(link_label) != bool(link_url):
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Link Incomplete",
+                    "Give both `link_label` and `link_url` to add a "
+                    "link.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if link_url and not link_url.strip().lower().startswith(
+            ("http://", "https://")
+        ):
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Invalid Link",
+                    "The link must start with `http://` or `https://`.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        changes = wiki_data.edit_facts(
+            tournament,
+            name=name,
+            teams=teams,
+            bracket_type=bracket,
+            group_stage=group_stage,
+        )
+        changes += wiki_data.edit(
+            tournament,
+            member.id,
+            description=description,
+            host=host,
+            winner=winner,
+            runner_up=runner_up,
+            add_link=(link_label, link_url) if link_label else None,
+            remove_link=remove_link,
+        )
+
+        row = wiki_data.get(guild.id, tournament)
+
+        if not changes:
+            await interaction.response.send_message(
+                embed=EmbedFactory.info(
+                    "Nothing Changed",
+                    "Give at least one field to change.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.send_message(
+            content="Updated: " + ", ".join(changes) + ".",
+            embed=wiki_embed(wiki_data.build(row)),
+            ephemeral=True,
+        )
+
+    @tournament_wiki.autocomplete("tournament")
+    @wiki_edit.autocomplete("tournament")
+    async def wiki_autocomplete(
+        self,
+        interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[int]]:
+        if interaction.guild is None:
+            return []
+
+        return [
+            app_commands.Choice(
+                name=f"#{row['id']} {row['name']}"[:100],
+                value=row["id"],
+            )
+            for row in wiki_data.search(interaction.guild.id, current)
+        ]
 
     # --------------------------------------------------
     # PINGS (everyone, opt-in)

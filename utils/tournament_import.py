@@ -333,11 +333,16 @@ def summarize_match(
     qualifier: bool = False,
     known_ids: set[int] | frozenset[int] = frozenset(),
     listed: dict[int, tuple[str, str | None]] | None = None,
+    keep_all: bool = False,
 ) -> MatchSummary | None:
     """
     Turn raw API data into a MatchSummary, or None when the match is
     not worth keeping (no maps played, not osu!standard, or no
     Romanian player took part).
+
+    With `keep_all` matches without Romanian players are kept too:
+    every score is data for the skill rating and the tournament wiki
+    (who won), and Romanian players are still told apart by country.
 
     `listed` maps osu id -> (username, team) for players the sheet
     lists for this match. Those who did not score are kept as players
@@ -495,7 +500,7 @@ def summarize_match(
 
     listed = listed or {}
 
-    if not any(
+    if not keep_all and not any(
         player.country == HOME_COUNTRY or player.osu_id in known_ids
         for player in players
     ) and not (listed and not is_qualifier):
@@ -839,6 +844,7 @@ def store_matches(
         "players": 0,
         "teams": None,
         "teams_estimated": False,
+        "romanian_matches": 0,
     }
 
     with db.connect() as connection:
@@ -874,6 +880,9 @@ def store_matches(
             )
             match_id = cursor.lastrowid
             stats["matches"] += 1
+
+            if any(p.country == HOME_COUNTRY for p in match.players):
+                stats["romanian_matches"] += 1
 
             for player in match.players:
                 connection.execute(
@@ -1134,7 +1143,11 @@ def _set_results(
 # ---- history -------------------------------------------------------
 
 def find_player(text: str) -> sqlite3.Row | None:
-    """Find a player by osu! username in stored tournament data."""
+    """
+    Find a Romanian player by osu! username in stored tournament data
+    (matches of other countries are stored too, but only Romanian
+    players have a history here).
+    """
 
     with db.connect() as connection:
         return connection.execute(
@@ -1142,6 +1155,7 @@ def find_player(text: str) -> sqlite3.Row | None:
             SELECT osu_id, osu_username FROM (
                 SELECT osu_id, osu_username
                 FROM tournament_match_players
+                WHERE country_code = 'RO'
                 UNION
                 SELECT osu_id, osu_username
                 FROM tournament_entries
