@@ -1672,3 +1672,64 @@ def set_details(
             connection.commit()
 
     return changes
+
+
+# --------------------------------------------------
+# EDITING
+# --------------------------------------------------
+
+EDITABLE = {
+    "name",
+    "format",
+    "team_size",
+    "rank_min",
+    "rank_max",
+    "registration_deadline",
+    "forum_url",
+    "sheet_url",
+    "signup_url",
+    "discord_url",
+}
+
+
+def local_text(iso: str) -> str:
+    """A stored UTC time as `DD.MM.YYYY HH:MM` Romania time."""
+
+    return (
+        datetime.fromisoformat(iso)
+        .astimezone(LOCAL_TIMEZONE)
+        .strftime(DATE_FORMATS[0])
+    )
+
+
+def update_tournament(tournament_id: int, fields: dict) -> None:
+    """Change the given columns (only the editable ones)."""
+
+    unknown = set(fields) - EDITABLE
+
+    if unknown:
+        raise ValueError(f"Not editable: {', '.join(sorted(unknown))}")
+
+    if not fields:
+        return
+
+    with connect() as connection:
+        connection.execute(
+            "UPDATE tournaments SET "
+            + ", ".join(f"{column} = ?" for column in fields)
+            + " WHERE id = ?",
+            (*fields.values(), tournament_id),
+        )
+        connection.commit()
+
+
+def reset_reminders(tournament_id: int) -> None:
+    """After a later deadline the 24h / 1h reminders are due again."""
+
+    with connect() as connection:
+        connection.execute(
+            "UPDATE tournaments SET reminded_24h = 0, reminded_1h = 0 "
+            "WHERE id = ?",
+            (tournament_id,),
+        )
+        connection.commit()

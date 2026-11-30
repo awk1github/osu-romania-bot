@@ -510,6 +510,319 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
 
 
 # --------------------------------------------------
+# EDIT MODAL
+# --------------------------------------------------
+
+class EditTournamentModal(discord.ui.Modal, title="Edit tournament"):
+    name_input = discord.ui.TextInput(
+        label="Tournament name",
+        max_length=100,
+    )
+
+    format_input = discord.ui.TextInput(
+        label="Format (include NvN)",
+        max_length=60,
+    )
+
+    rank_input = discord.ui.TextInput(
+        label="Global rank range",
+        max_length=30,
+    )
+
+    deadline_input = discord.ui.TextInput(
+        label="Registration deadline (Romania time)",
+        placeholder="DD.MM.YYYY HH:MM",
+        required=False,
+        max_length=20,
+    )
+
+    links_input = discord.ui.TextInput(
+        label="Links (forum, Main Sheet, Discord, signup)",
+        style=discord.TextStyle.paragraph,
+        required=False,
+        max_length=1000,
+    )
+
+    def __init__(
+        self,
+        cog: "Tournaments",
+        row: sqlite3.Row,
+        *,
+        team_size: int | None,
+        prize_pool: str | None,
+        bracket_size: int | None,
+    ) -> None:
+        super().__init__()
+
+        self.cog = cog
+        self.tournament_id = row["id"]
+        self.team_size = team_size
+        self.prize_pool = prize_pool
+        self.bracket_size = bracket_size
+
+        self.name_input.default = row["name"]
+        self.format_input.default = row["format"]
+        self.rank_input.default = db_rank_text(row)
+        self.deadline_input.default = db.local_text(
+            row["registration_deadline"]
+        )
+        self.links_input.default = (
+            "\n".join(
+                value
+                for value in (
+                    row["forum_url"],
+                    row["sheet_url"],
+                    row["discord_url"],
+                    row["signup_url"],
+                )
+                if value
+            )
+            or None
+        )
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        guild, member = interaction.guild, interaction.user
+
+        if guild is None or not isinstance(member, discord.Member):
+            await server_only(interaction)
+            return
+
+        row = db.get_tournament(self.tournament_id, guild.id)
+
+        async def refuse(text: str) -> None:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Could Not Edit Tournament",
+                    f"{text}\n\nRun `/tournament edit` again to retry.",
+                ),
+                ephemeral=True,
+            )
+
+        if row is None or row["status"] == "cancelled":
+            await refuse("That tournament no longer exists or was cancelled.")
+            return
+
+        if not member_can_manage(member, tournament_brackets(row)):
+            await refuse(
+                "You can only manage tournaments inside the rank "
+                "range(s) you are staff of."
+            )
+            return
+
+        try:
+            format_text, size_in_format = db.parse_format(
+                self.format_input.value
+            )
+            rank_min, rank_max = db.parse_rank_range(self.rank_input.value)
+            discord_url, link_text = db.split_discord(
+                self.links_input.value or ""
+            )
+            forum_url, sheet_url, signup_url = db.classify_links(link_text)
+
+            # ---- team size: from the format, or given explicitly -----
+            format_changed = (
+                " ".join(format_text.split()) != row["format"]
+            )
+
+            if self.team_size is None:
+                team_size = (
+                    size_in_format if format_changed else row["team_size"]
+                )
+            else:
+                team_size = self.team_size
+
+                if not 1 <= team_size <= db.MAX_TEAM_SIZE:
+                    raise db.TournamentInputError(
+                        f"Team size must be between 1 and "
+                        f"{db.MAX_TEAM_SIZE}."
+                    )
+
+                if format_changed and size_in_format != team_size:
+                    raise db.TournamentInputError(
+                        f"The format says {size_in_format}v"
+                        f"{size_in_format} but you gave team size "
+                        f"{team_size}. Make them agree."
+                    )
+
+                if size_in_format != team_size:
+                    format_text = re.sub(
+                        r"\d+\s*v\s*\d+",
+                        f"{team_size}v{team_size}",
+                        format_text,
+                        count=1,
+                        flags=re.IGNORECASE,
+                    )
+
+            # ---- the posts live in the channels of the rank range ----
+            if set(db.brackets_for_range(rank_min, rank_max)) != set(
+                tournament_brackets(row)
+            ):
+                raise db.TournamentInputError(
+                    "That rank range belongs to different rank brackets "
+                    "than the tournament is posted in, so its "
+                    "announcements would have to move. Keep it inside the "
+                    "same brackets, or cancel this tournament and create "
+                    "a new one."
+                )
+
+            # ---- deadline -------------------------------------------
+            deadline_text = (self.deadline_input.value or "").strip()
+            current_text = db.local_text(row["registration_deadline"])
+            deadline = datetime.fromisoformat(row["registration_deadline"])
+
+            if deadline_text:
+                if deadline_text != current_text:
+                    deadline = db.parse_local_datetime(deadline_text)
+
+                    if (
+                        row["status"] == "registration"
+                        and deadline <= datetime.now(timezone.utc)
+                    ):
+                        raise db.TournamentInputError(
+                            "The new registration deadline is in the past."
+                        )
+            elif row["status"] == "registration":
+                raise db.TournamentInputError(
+                    "A tournament that is still open needs a "
+                    "registration deadline."
+                )
+
+            if self.bracket_size is not None and not (
+                2 <= self.bracket_size <= 256
+            ):
+                raise db.TournamentInputError(
+                    "`bracket_size` must be between 2 and 256."
+                )
+
+            name = self.name_input.value.strip()
+        except db.TournamentInputError as error:
+            await refuse(str(error))
+            return
+
+        # ---- what changed ------------------------------------------
+        new = {
+            "name": name,
+            "format": format_text,
+            "team_size": team_size,
+            "rank_min": rank_min,
+            "rank_max": rank_max,
+            "registration_deadline": deadline.isoformat(),
+            "forum_url": forum_url,
+            "sheet_url": sheet_url,
+            "signup_url": signup_url,
+            "discord_url": discord_url,
+        }
+        labels = {
+            "name": "name",
+            "format": "format",
+            "team_size": "team size",
+            "rank_min": "rank range",
+            "rank_max": "rank range",
+            "registration_deadline": "registration deadline",
+            "forum_url": "forum link",
+            "sheet_url": "Main Sheet",
+            "signup_url": "signup link",
+            "discord_url": "Discord link",
+        }
+        changed = {
+            column: value
+            for column, value in new.items()
+            if row[column] != value
+        }
+        changes = list(dict.fromkeys(labels[c] for c in changed))
+
+        await interaction.response.defer(ephemeral=True)
+
+        db.update_tournament(row["id"], changed)
+
+        if "registration_deadline" in changed and deadline > (
+            datetime.fromisoformat(row["registration_deadline"])
+        ):
+            db.reset_reminders(row["id"])
+
+        prize = (self.prize_pool or "").strip()
+
+        if prize:
+            changes += db.set_details(
+                row["id"],
+                prize_pool=None if prize == "-" else prize,
+                clear_prize=prize == "-",
+            )
+
+        if self.bracket_size is not None:
+            importer.set_bracket(row["id"], self.bracket_size)
+            changes.append("bracket size")
+
+        if not changes:
+            await interaction.followup.send(
+                embed=EmbedFactory.info(
+                    "Nothing Changed",
+                    "Everything was already as you typed it.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        fresh = db.get_tournament(row["id"], guild.id)
+        updated, failed = await self.cog.refresh_posts(guild, fresh)
+        await self.cog.refresh_hubs(guild, tournament_brackets(fresh))
+
+        note = f"Updated: **{', '.join(changes)}**.\n"
+        note += f"Re-rendered **{updated}** announcement post(s)."
+
+        if failed:
+            note += (
+                f"\n⚠️ **{failed}** post(s) could not be updated "
+                "(deleted, or I lack permission)."
+            )
+
+        if "team size" in changes and db.get_entries(row["id"]):
+            note += (
+                "\nThe team size changed: check the lineup with "
+                "`/tournament lineup`."
+            )
+
+        await interaction.followup.send(
+            embed=EmbedFactory.success("Tournament Updated", note),
+            ephemeral=True,
+        )
+
+    async def on_error(self, interaction, error) -> None:
+        print(
+            "[TOURNAMENTS] Edit modal error: "
+            f"{type(error).__name__}: {error}"
+        )
+        embed = EmbedFactory.error(
+            "Unexpected Error",
+            "Something went wrong while editing the tournament.",
+        )
+
+        if interaction.response.is_done():
+            await interaction.followup.send(embed=embed, ephemeral=True)
+        else:
+            await interaction.response.send_message(
+                embed=embed, ephemeral=True
+            )
+
+
+def db_rank_text(row: sqlite3.Row) -> str:
+    """A tournament's rank range as the forms want it typed."""
+
+    low, high = row["rank_min"], row["rank_max"]
+
+    if low is None and high is None:
+        return "any"
+
+    if high is None:
+        return f"{low}+"
+
+    if low is None:
+        return f"-{high}"
+
+    return f"{low}-{high}"
+
+
+# --------------------------------------------------
 # LINEUP MODAL
 # --------------------------------------------------
 
@@ -2479,6 +2792,53 @@ class Tournaments(commands.Cog):
         )
 
     # --------------------------------------------------
+    # EDIT
+    # --------------------------------------------------
+
+    @tournament.command(
+        name="edit",
+        description="Edit a tournament's details and update its posts.",
+    )
+    @app_commands.describe(
+        tournament_id="Pick the tournament from the list.",
+        team_size="New team size (players per team).",
+        prize_pool="New prize pool (use - to clear).",
+        bracket_size="Players or teams in the bracket, e.g. 32.",
+    )
+    async def edit_tournament(
+        self,
+        interaction: discord.Interaction,
+        tournament_id: int,
+        team_size: int | None = None,
+        prize_pool: str | None = None,
+        bracket_size: int | None = None,
+    ) -> None:
+        row = await self.load_manageable(interaction, tournament_id)
+
+        if row is None:
+            return
+
+        if row["status"] == "cancelled":
+            await interaction.response.send_message(
+                embed=EmbedFactory.warning(
+                    "Tournament Cancelled",
+                    f"Tournament #{tournament_id} was cancelled.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.send_modal(
+            EditTournamentModal(
+                self,
+                row,
+                team_size=team_size,
+                prize_pool=prize_pool,
+                bracket_size=bracket_size,
+            )
+        )
+
+    # --------------------------------------------------
     # CANCEL
     # --------------------------------------------------
 
@@ -2625,6 +2985,7 @@ class Tournaments(commands.Cog):
 
     @cancel.autocomplete("tournament_id")
     @lineup.autocomplete("tournament_id")
+    @edit_tournament.autocomplete("tournament_id")
     @change_status.autocomplete("tournament_id")
     async def tournament_id_autocomplete(
         self,

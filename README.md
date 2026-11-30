@@ -144,6 +144,7 @@ Discord Bot/
 | `/tournament config` | Show how every bracket is configured (Administrator only). |
 | `/tournament create` | Post a tournament announcement in the channel of every rank bracket it covers (staff of those brackets and administrators). Open-rank tournaments are administrators only. Use `status: Already ongoing` for a tournament whose registration has already closed. |
 | `/tournament lineup` | Add or edit a tournament's lineup; every announcement post updates automatically (staff of the bracket(s) and administrators). |
+| `/tournament edit` | Edit a tournament: a form pre-filled with its name, format, rank range, registration deadline and links (forum, Main Sheet, Discord, signup), plus the options `team_size`, `prize_pool` (`-` clears) and `bracket_size`. Staff of the tournament's rank range and administrators can use it; the announcement posts and the hub update themselves. The rank range must stay inside the same rank brackets, and a later deadline makes the reminders fire again. |
 | `/tournament status` | Mark a tournament as registration open, ongoing or finished; posts and hub boards update automatically (staff of the bracket(s) and administrators). |
 | `/tournament cancel` | Cancel a tournament and mark all its posts as cancelled (staff of the bracket(s) and administrators). |
 | `/tournament pings` | Opt in or out of a bracket's tournament pings. |
