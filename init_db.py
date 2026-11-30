@@ -330,7 +330,7 @@ CREATE TABLE IF NOT EXISTS tournament_submissions (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS tournament_settings (
+CREATE TABLE IF NOT EXISTS tournament_review_settings (
     guild_id INTEGER PRIMARY KEY,
     review_channel_id INTEGER,
     review_role_id INTEGER

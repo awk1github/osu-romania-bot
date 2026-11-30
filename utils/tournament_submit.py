@@ -249,7 +249,7 @@ def sort_links(links: list[str]) -> tuple[str | None, str | None, str | None]:
 def get_settings(guild_id: int):
     with db.connect() as connection:
         return connection.execute(
-            "SELECT * FROM tournament_settings WHERE guild_id = ?",
+            "SELECT * FROM tournament_review_settings WHERE guild_id = ?",
             (guild_id,),
         ).fetchone()
 
@@ -262,7 +262,7 @@ def save_settings(
     with db.connect() as connection:
         connection.execute(
             """
-            INSERT INTO tournament_settings (
+            INSERT INTO tournament_review_settings (
                 guild_id, review_channel_id, review_role_id
             ) VALUES (?, ?, ?)
             ON CONFLICT(guild_id) DO UPDATE SET
