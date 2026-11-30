@@ -253,17 +253,33 @@ def fit(
 _cache: dict[str, object] = {"key": None, "ratings": None}
 
 
-def load_rows() -> list[tuple[int, int, str, int]]:
+def load_rows(
+    before: str | None = None,
+) -> list[tuple[int, int, str, int]]:
+    """
+    Passed scores for the fit. With `before` (an ISO timestamp) only
+    those of matches played earlier, to see how ratings looked then.
+    """
+
+    query = (
+        "SELECT s.osu_id, s.beatmap_id, s.mods, s.score "
+        "FROM tournament_match_scores s "
+    )
+    args: tuple = ()
+
+    if before:
+        query += (
+            "JOIN tournament_matches m ON m.id = s.match_id "
+            "WHERE s.passed = 1 AND s.score > 0 AND m.played_at < ?"
+        )
+        args = (before,)
+    else:
+        query += "WHERE s.passed = 1 AND s.score > 0"
+
     with db.connect() as conn:
         return [
             (r["osu_id"], r["beatmap_id"], r["mods"] or "", r["score"])
-            for r in conn.execute(
-                """
-                SELECT osu_id, beatmap_id, mods, score
-                FROM tournament_match_scores
-                WHERE passed = 1 AND score > 0
-                """
-            )
+            for r in conn.execute(query, args)
         ]
 
 

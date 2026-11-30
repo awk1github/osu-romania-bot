@@ -9,6 +9,7 @@ having to be registered one by one.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import sqlite3
 from datetime import datetime, timezone
@@ -18,6 +19,7 @@ import discord
 from utils import scene_stats
 from utils import tournaments as db
 from utils.embeds import EmbedFactory
+from utils.osu_api import OsuAPI
 from utils.tournament_embed import build_tournament_embed, discord_timestamp
 from utils.tournament_social import (
     build_lft_embed,
@@ -661,8 +663,103 @@ HUB_PAGES = {
     "teams": ("Teams & standings", "👥"),
     "players": ("Players", "🔥"),
     "records": ("Records", "🏆"),
+    "rankings": ("Rankings", "🏅"),
+    "maps": ("Map pool", "🗺️"),
+    "versus": ("Head to head", "⚔️"),
     "mine": ("My stats", "🙋"),
 }
+
+_map_titles: dict[int, str] = {}
+
+
+async def map_titles(beatmap_ids: list[int]) -> dict[int, str]:
+    """Titles of beatmaps, looked up once; failures fall back to ids."""
+
+    for beatmap_id in beatmap_ids:
+        if beatmap_id in _map_titles:
+            continue
+
+        try:
+            data = await OsuAPI.get_beatmap(beatmap_id)
+        except Exception:
+            data = None
+
+        if data:
+            mapset = data.get("beatmapset") or {}
+            _map_titles[beatmap_id] = (
+                f"{mapset.get('artist', '?')} - {mapset.get('title', '?')} "
+                f"[{data.get('version', '?')}]"
+            )
+
+    return _map_titles
+
+
+class VersusModal(discord.ui.Modal, title="Head to head"):
+    first = discord.ui.TextInput(
+        label="First player", max_length=40, required=True
+    )
+    second = discord.ui.TextInput(
+        label="Second player", max_length=40, required=True
+    )
+
+    def __init__(self, own_name: str | None = None):
+        super().__init__()
+        self.first.default = own_name or ""
+        self.second.default = ""
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+
+        if interaction.guild is None:
+            return
+
+        picked = []
+
+        for text in (str(self.first), str(self.second)):
+            matches = scene_stats.find_player(text)
+
+            if not matches:
+                await reply(
+                    interaction,
+                    EmbedFactory.error(
+                        "Player not found",
+                        f"No Romanian player in the bot matches **{text}**.",
+                    ),
+                )
+                return
+
+            if len(matches) > 1:
+                options = ", ".join(name for _, name in matches[:8])
+                await reply(
+                    interaction,
+                    EmbedFactory.error(
+                        "Which one?",
+                        f"**{text}** matches several players: {options}. "
+                        "Type the full name.",
+                    ),
+                )
+                return
+
+            picked.append(matches[0])
+
+        if picked[0][0] == picked[1][0]:
+            await reply(
+                interaction,
+                EmbedFactory.error(
+                    "Same player", "Pick two different players."
+                ),
+            )
+            return
+
+        result = await asyncio.to_thread(
+            scene_stats.head_to_head,
+            interaction.guild.id,
+            picked[0],
+            picked[1],
+        )
+        await interaction.followup.send(
+            embed=scene_stats.versus_embed(result), ephemeral=True
+        )
 
 
 class HubPageButton(
@@ -698,6 +795,14 @@ class HubPageButton(
         return cls(match["page"], match["bracket"])
 
     async def callback(self, interaction: discord.Interaction) -> None:
+        if self.page == "versus":
+            account = scene_stats.linked_account(interaction.user.id)
+
+            await interaction.response.send_modal(
+                VersusModal(account["osu_username"] if account else None)
+            )
+            return
+
         await interaction.response.defer(ephemeral=True)
 
         if interaction.guild is None:
@@ -714,6 +819,14 @@ class HubPageButton(
                 scene_stats.player_stats(guild_id),
                 scene_stats.player_stats(guild_id, scene_stats.RECENT_DAYS),
             )
+        elif self.page == "rankings":
+            embeds = await asyncio.to_thread(scene_stats.rankings_embeds)
+        elif self.page == "maps":
+            stats, mods = await asyncio.to_thread(
+                scene_stats.map_stats, guild_id
+            )
+            titles = await map_titles(scene_stats.listed_maps(stats))
+            embeds = [scene_stats.map_pool_embed(stats, mods, titles)]
         elif self.page == "records":
             embeds = [scene_stats.records_embed(scene_stats.records(guild_id))]
         elif self.page == "mine":

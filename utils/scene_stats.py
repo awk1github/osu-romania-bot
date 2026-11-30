@@ -945,3 +945,511 @@ def hub_cards(guild_id: int, data: Overview) -> list[discord.Embed]:
         )
 
     return cards
+
+
+# --------------------------------------------------
+# RANKINGS: MOVERS AND NEWCOMERS
+# --------------------------------------------------
+
+MOVER_DAYS = 30
+NEWCOMER_DAYS = 90
+
+_past: dict[tuple, skill.Ratings] = {}
+
+
+def ratings_before(cutoff: str) -> skill.Ratings:
+    """Ratings fitted on the scores played before `cutoff` (cached)."""
+
+    with db.connect() as conn:
+        key = (
+            cutoff[:10],
+            *conn.execute(
+                "SELECT COUNT(*), COALESCE(MAX(id), 0) "
+                "FROM tournament_match_scores"
+            ).fetchone(),
+        )
+
+    if key not in _past:
+        _past.clear()
+        _past[key] = skill.fit(skill.load_rows(before=cutoff))
+
+    return _past[key]
+
+
+@dataclass(slots=True)
+class Mover:
+    name: str
+    now: int
+    delta: int
+    provisional: bool
+
+
+def movers(
+    now: datetime | None = None,
+    days: int = MOVER_DAYS,
+) -> list[Mover]:
+    """Rating change of established players over the last `days`."""
+
+    from datetime import timedelta
+
+    now = now or datetime.now(timezone.utc)
+    then = ratings_before((now - timedelta(days=days)).isoformat())
+    current = skill.ratings()
+    result = []
+
+    for osu_id, name in skill.romanian_names().items():
+        a, b = then.get(osu_id), current.get(osu_id)
+
+        if (
+            a is None
+            or b is None
+            or a.scores < skill.LEADERBOARD_MIN_SCORES
+            or b.scores <= a.scores
+        ):
+            continue
+
+        result.append(Mover(name, b.rating, b.rating - a.rating, b.provisional))
+
+    return result
+
+
+def newcomers(
+    now: datetime | None = None,
+    days: int = NEWCOMER_DAYS,
+) -> list[tuple[str, int, bool]]:
+    """(name, rating, provisional) of players first seen recently."""
+
+    from datetime import timedelta
+
+    now = now or datetime.now(timezone.utc)
+    since = (now - timedelta(days=days)).isoformat()
+    names = skill.romanian_names()
+    everyone = skill.ratings()
+
+    with db.connect() as conn:
+        first = {
+            row["osu_id"]: row["first"]
+            for row in conn.execute(
+                "SELECT s.osu_id, MIN(m.played_at) AS first "
+                "FROM tournament_match_scores s "
+                "JOIN tournament_matches m ON m.id = s.match_id "
+                "GROUP BY s.osu_id"
+            )
+        }
+
+    result = []
+
+    for osu_id, name in names.items():
+        rating = everyone.get(osu_id)
+        seen = first.get(osu_id)
+
+        if (
+            rating
+            and seen
+            and seen >= since
+            and rating.scores >= skill.LEADERBOARD_MIN_SCORES
+        ):
+            result.append((name, rating.rating, rating.provisional))
+
+    result.sort(key=lambda item: -item[1])
+
+    return result
+
+
+def rankings_embeds(
+    now: datetime | None = None,
+    top_count: int = 10,
+) -> list[discord.Embed]:
+    medals = ["🥇", "🥈", "🥉"]
+    board = skill.leaderboard()[:top_count]
+    embeds = []
+
+    top_embed = discord.Embed(
+        title="🏅 Romanian skill ranking", color=discord.Color.gold()
+    )
+    top_embed.description = "\n".join(
+        f"{medals[i] if i < 3 else f'`{i + 1}.`'} **{name}** · "
+        f"{skill.rating_text(r)} · {r.tier}"
+        for i, (_, name, r) in enumerate(board)
+    ) or "*Nobody has enough scores yet.*"
+    top_embed.set_footer(text="* = estimate, still subject to change")
+    embeds.append(top_embed)
+
+    moves = movers(now)
+    up = sorted((m for m in moves if m.delta > 0), key=lambda m: -m.delta)[:5]
+    down = sorted((m for m in moves if m.delta < 0), key=lambda m: m.delta)[:5]
+
+    form = discord.Embed(
+        title=f"📊 Movers · last {MOVER_DAYS} days",
+        color=discord.Color.green(),
+    )
+    form.add_field(
+        name="📈 Rising",
+        value="\n".join(
+            f"**{m.name}** {m.delta:+d} → {m.now}{'*' if m.provisional else ''}"
+            for m in up
+        ) or "*No changes yet.*",
+        inline=False,
+    )
+    form.add_field(
+        name="📉 Falling",
+        value="\n".join(
+            f"**{m.name}** {m.delta:+d} → {m.now}{'*' if m.provisional else ''}"
+            for m in down
+        ) or "*No changes yet.*",
+        inline=False,
+    )
+    form.set_footer(
+        text="Ratings are relative to the whole pool, so everyone shifts "
+        "a little when new scores arrive."
+    )
+    embeds.append(form)
+
+    fresh = newcomers(now)[:5]
+    new = discord.Embed(
+        title=f"🌱 Newcomers · first seen in the last {NEWCOMER_DAYS} days",
+        description="\n".join(
+            f"**{name}** · {rating}{'*' if prov else ''}"
+            for name, rating, prov in fresh
+        ) or "*No new rated players yet.*",
+        color=discord.Color.teal() if hasattr(discord.Color, "teal") else None,
+    )
+    embeds.append(new)
+
+    return embeds
+
+
+# --------------------------------------------------
+# MAP POOL
+# --------------------------------------------------
+
+MIN_PLAYS_FOR_DIFFICULTY = 8
+
+
+@dataclass(slots=True)
+class MapStat:
+    beatmap_id: int
+    bucket: str
+    plays: int = 0
+    passed: int = 0
+    total_score: int = 0
+    players: set[int] = field(default_factory=set)
+    tournaments: set[int] = field(default_factory=set)
+
+    @property
+    def pass_rate(self) -> float:
+        return self.passed / self.plays if self.plays else 0.0
+
+    @property
+    def average(self) -> int:
+        return round(self.total_score / self.passed) if self.passed else 0
+
+
+def map_stats(guild_id: int) -> tuple[list[MapStat], dict[str, int]]:
+    """Per map and mod bucket, plus how often each mod bucket is played."""
+
+    maps: dict[tuple[int, str], MapStat] = {}
+    mods: dict[str, int] = {}
+
+    with db.connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT s.beatmap_id, s.mods, s.score, s.passed, s.osu_id,
+                   m.tournament_id
+            FROM tournament_match_scores s
+            JOIN tournament_matches m ON m.id = s.match_id
+            WHERE m.tournament_id IN
+                (SELECT id FROM tournaments WHERE guild_id = ?)
+              AND m.kind = 'match'
+            """,
+            (guild_id,),
+        ).fetchall()
+
+    for row in rows:
+        bucket = skill.mod_bucket(row["mods"])
+        stat = maps.setdefault(
+            (row["beatmap_id"], bucket),
+            MapStat(row["beatmap_id"], bucket),
+        )
+        stat.plays += 1
+        stat.players.add(row["osu_id"])
+        stat.tournaments.add(row["tournament_id"])
+        mods[bucket] = mods.get(bucket, 0) + 1
+
+        if row["passed"]:
+            stat.passed += 1
+            stat.total_score += row["score"]
+
+    return list(maps.values()), mods
+
+
+def listed_maps(stats: list[MapStat]) -> list[int]:
+    """Beatmap ids the map pool page will show, for title lookups."""
+
+    seen: list[int] = []
+    pools = (
+        sorted(stats, key=lambda s: (-s.plays, s.beatmap_id))[:5],
+        sorted(
+            (s for s in stats if s.plays >= MIN_PLAYS_FOR_DIFFICULTY),
+            key=lambda s: (s.pass_rate, s.beatmap_id),
+        )[:5],
+        sorted(
+            (
+                s
+                for s in stats
+                if s.plays >= MIN_PLAYS_FOR_DIFFICULTY and s.passed
+            ),
+            key=lambda s: (-s.average, s.beatmap_id),
+        )[:5],
+    )
+
+    for pool in pools:
+        for stat in pool:
+            if stat.beatmap_id not in seen:
+                seen.append(stat.beatmap_id)
+
+    return seen
+
+
+def map_pool_embed(
+    stats: list[MapStat],
+    mods: dict[str, int],
+    titles: dict[int, str] | None = None,
+) -> discord.Embed:
+    titles = titles or {}
+
+    def line(stat: MapStat, detail: str) -> str:
+        title = titles.get(stat.beatmap_id, f"Beatmap {stat.beatmap_id}")
+
+        return (
+            f"[{title[:60]}](https://osu.ppy.sh/b/{stat.beatmap_id}) "
+            f"`{stat.bucket}` · {detail}"
+        )
+
+    embed = discord.Embed(
+        title="🗺️ Map pool stats", color=discord.Color.purple()
+        if hasattr(discord.Color, "purple") else None
+    )
+
+    if not stats:
+        embed.description = "*No map data yet.*"
+        return embed
+
+    popular = sorted(stats, key=lambda s: (-s.plays, s.beatmap_id))[:5]
+    embed.add_field(
+        name="🔁 Most played",
+        value="\n".join(
+            line(s, f"{s.plays} plays in {len(s.tournaments)} tournaments")
+            for s in popular
+        ),
+        inline=False,
+    )
+
+    hard = sorted(
+        (s for s in stats if s.plays >= MIN_PLAYS_FOR_DIFFICULTY),
+        key=lambda s: (s.pass_rate, s.beatmap_id),
+    )[:5]
+    embed.add_field(
+        name=f"💀 Hardest (lowest pass rate, min {MIN_PLAYS_FOR_DIFFICULTY} plays)",
+        value="\n".join(
+            line(s, f"{s.pass_rate:.0%} passed of {s.plays}") for s in hard
+        ) or "*Not enough plays yet.*",
+        inline=False,
+    )
+
+    easy = sorted(
+        (s for s in stats if s.plays >= MIN_PLAYS_FOR_DIFFICULTY and s.passed),
+        key=lambda s: (-s.average, s.beatmap_id),
+    )[:5]
+    embed.add_field(
+        name="💯 Highest average score",
+        value="\n".join(
+            line(s, f"avg {s.average:,} ({s.passed} passes)") for s in easy
+        ) or "*Not enough plays yet.*",
+        inline=False,
+    )
+
+    total = sum(mods.values())
+    order = sorted(mods.items(), key=lambda item: -item[1])[:6]
+    embed.add_field(
+        name="🎛️ Mods played",
+        value="  ".join(f"`{m}` {n / total:.0%}" for m, n in order) or "-",
+        inline=False,
+    )
+    embed.set_footer(text="Based on matches imported into the bot")
+
+    return embed
+
+
+# --------------------------------------------------
+# HEAD TO HEAD
+# --------------------------------------------------
+
+def find_player(text: str) -> list[tuple[int, str]]:
+    """Romanian players matching a name: exact first, then contains."""
+
+    wanted = text.strip().lower().lstrip("@")
+
+    if not wanted:
+        return []
+
+    names = skill.romanian_names()
+    exact = [(i, n) for i, n in names.items() if n.lower() == wanted]
+
+    if exact:
+        return exact
+
+    return sorted(
+        ((i, n) for i, n in names.items() if wanted in n.lower()),
+        key=lambda item: item[1].lower(),
+    )
+
+
+@dataclass(slots=True)
+class Versus:
+    a: tuple[int, str]
+    b: tuple[int, str]
+    matches_a: int = 0
+    matches_b: int = 0
+    maps_a: int = 0
+    maps_b: int = 0
+    common_a: int = 0  # shared maps where A scored higher
+    common_b: int = 0
+    last: list[str] = field(default_factory=list)
+
+
+def head_to_head(
+    guild_id: int,
+    a: tuple[int, str],
+    b: tuple[int, str],
+) -> Versus:
+    result = Versus(a, b)
+
+    with db.connect() as conn:
+        for row in conn.execute(
+            """
+            SELECT m.id, m.stage, m.points_a, m.points_b, m.played_at,
+                   m.name, pa.side AS side_a
+            FROM tournament_match_players pa
+            JOIN tournament_match_players pb
+                ON pb.match_id = pa.match_id
+            JOIN tournament_matches m ON m.id = pa.match_id
+            WHERE pa.osu_id = ? AND pb.osu_id = ?
+              AND pa.side IN ('a', 'b') AND pb.side IN ('a', 'b')
+              AND pa.side != pb.side AND pa.played = 1 AND pb.played = 1
+              AND m.kind = 'match'
+              AND m.tournament_id IN
+                  (SELECT id FROM tournaments WHERE guild_id = ?)
+            ORDER BY m.played_at DESC
+            """,
+            (a[0], b[0], guild_id),
+        ).fetchall():
+            pa, pb = row["points_a"], row["points_b"]
+
+            if pa is None or pb is None or pa == pb:
+                continue
+
+            a_won = (pa > pb) == (row["side_a"] == "a")
+            result.matches_a += a_won
+            result.matches_b += not a_won
+
+            if len(result.last) < 3:
+                result.last.append(
+                    f"{'**' + a[1] + '**' if a_won else '**' + b[1] + '**'}"
+                    f" won {max(pa, pb)}-{min(pa, pb)}"
+                    f" · {row['name'] or row['stage'] or 'match'}"
+                )
+
+            for game in conn.execute(
+                """
+                SELECT g.winner FROM tournament_match_games g
+                WHERE g.match_id = ? AND g.winner IN ('a', 'b')
+                """,
+                (row["id"],),
+            ):
+                if game["winner"] == row["side_a"]:
+                    result.maps_a += 1
+                else:
+                    result.maps_b += 1
+
+        best: dict[int, dict[tuple[int, str], int]] = {a[0]: {}, b[0]: {}}
+
+        for row in conn.execute(
+            """
+            SELECT s.osu_id, s.beatmap_id, s.mods, s.score
+            FROM tournament_match_scores s
+            JOIN tournament_matches m ON m.id = s.match_id
+            WHERE s.osu_id IN (?, ?) AND s.passed = 1
+              AND m.tournament_id IN
+                  (SELECT id FROM tournaments WHERE guild_id = ?)
+            """,
+            (a[0], b[0], guild_id),
+        ):
+            key = (row["beatmap_id"], skill.mod_bucket(row["mods"]))
+            mine = best[row["osu_id"]]
+            mine[key] = max(mine.get(key, 0), row["score"])
+
+    for key in best[a[0]].keys() & best[b[0]].keys():
+        if best[a[0]][key] > best[b[0]][key]:
+            result.common_a += 1
+        elif best[a[0]][key] < best[b[0]][key]:
+            result.common_b += 1
+
+    return result
+
+
+def versus_embed(result: Versus) -> discord.Embed:
+    a, b = result.a[1], result.b[1]
+    everyone = skill.ratings()
+    ra, rb = everyone.get(result.a[0]), everyone.get(result.b[0])
+    embed = discord.Embed(
+        title=f"⚔️ {a} vs {b}", color=discord.Color.red()
+    )
+
+    if ra and rb:
+        embed.add_field(
+            name="Skill rating",
+            value=(
+                f"**{a}** {skill.rating_text(ra)} · {ra.tier}\n"
+                f"**{b}** {skill.rating_text(rb)} · {rb.tier}"
+            ),
+            inline=False,
+        )
+
+    played = result.matches_a + result.matches_b
+
+    if played:
+        embed.add_field(
+            name="Direct matches",
+            value=(
+                f"**{a}** {result.matches_a} - {result.matches_b} **{b}**"
+                f"\nMaps: {result.maps_a} - {result.maps_b}"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="Latest",
+            value="\n".join(result.last),
+            inline=False,
+        )
+    else:
+        embed.add_field(
+            name="Direct matches",
+            value="*They have not faced each other in tracked matches.*",
+            inline=False,
+        )
+
+    common = result.common_a + result.common_b
+
+    if common:
+        embed.add_field(
+            name="On the same maps (same mods)",
+            value=(
+                f"**{a}** scored higher on {result.common_a}, "
+                f"**{b}** on {result.common_b} "
+                f"of {common + 0} shared maps (ties excluded)"
+            ),
+            inline=False,
+        )
+
+    return embed
