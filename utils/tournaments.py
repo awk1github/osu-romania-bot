@@ -26,7 +26,13 @@ LOCAL_TIMEZONE = ZoneInfo("Europe/Bucharest")
 MAX_TEAM_SIZE = 8
 
 # Extra players allowed per team on top of the team size (substitutes).
-MAX_SUBSTITUTES = 2
+# National-team events carry bigger squads than the lobby size.
+MAX_SUBSTITUTES = 6
+
+STATUSES = ("registration", "ongoing", "finished", "cancelled")
+
+# Statuses that count as "active" on the hub board.
+ACTIVE_STATUSES = ("registration", "ongoing")
 
 DATE_FORMATS = (
     "%d.%m.%Y %H:%M",
@@ -155,24 +161,40 @@ def ensure_tables() -> None:
         connection.executescript(SCHEMA)
 
         # Databases created by an earlier version of the tournament
-        # tables lack this column, and CREATE TABLE IF NOT EXISTS
-        # does not add it.
-        columns = {
-            row["name"]
-            for row in connection.execute(
-                "PRAGMA table_info(tournament_entries)"
-            )
-        }
-
-        if "sort_order" not in columns:
-            connection.execute(
-                """
-                ALTER TABLE tournament_entries
-                ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0
-                """
-            )
+        # tables lack some columns, and CREATE TABLE IF NOT EXISTS
+        # does not add them.
+        _add_missing_columns(
+            connection,
+            "tournament_entries",
+            {"sort_order": "INTEGER NOT NULL DEFAULT 0"},
+        )
+        _add_missing_columns(
+            connection,
+            "tournament_brackets",
+            {
+                "hub_channel_id": "INTEGER",
+                "hub_message_id": "INTEGER",
+            },
+        )
 
         connection.commit()
+
+
+def _add_missing_columns(
+    connection: sqlite3.Connection,
+    table: str,
+    columns: dict[str, str],
+) -> None:
+    existing = {
+        row["name"]
+        for row in connection.execute(f"PRAGMA table_info({table})")
+    }
+
+    for name, declaration in columns.items():
+        if name not in existing:
+            connection.execute(
+                f"ALTER TABLE {table} ADD COLUMN {name} {declaration}"
+            )
 
 
 # ---- bracket configuration -------------------------------------------
@@ -199,10 +221,12 @@ def save_bracket(
     posts_channel_id: int | None = None,
     lft_channel_id: int | None = None,
     ping_role_id: int | None = None,
+    hub_channel_id: int | None = None,
 ) -> None:
     """
     Create or update a bracket. Values left as None keep whatever
-    was configured before.
+    was configured before. Moving the hub to another channel
+    forgets the old hub message, so a new board gets posted.
     """
 
     if bracket not in BRACKET_LABELS:
@@ -217,9 +241,10 @@ def save_bracket(
                 staff_role_id,
                 posts_channel_id,
                 lft_channel_id,
-                ping_role_id
+                ping_role_id,
+                hub_channel_id
             )
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(guild_id, bracket) DO UPDATE SET
                 staff_role_id = COALESCE(
                     excluded.staff_role_id, staff_role_id
@@ -232,6 +257,15 @@ def save_bracket(
                 ),
                 ping_role_id = COALESCE(
                     excluded.ping_role_id, ping_role_id
+                ),
+                hub_message_id = CASE
+                    WHEN excluded.hub_channel_id IS NOT NULL
+                     AND excluded.hub_channel_id IS NOT hub_channel_id
+                    THEN NULL
+                    ELSE hub_message_id
+                END,
+                hub_channel_id = COALESCE(
+                    excluded.hub_channel_id, hub_channel_id
                 )
             """,
             (
@@ -241,7 +275,25 @@ def save_bracket(
                 posts_channel_id,
                 lft_channel_id,
                 ping_role_id,
+                hub_channel_id,
             ),
+        )
+        connection.commit()
+
+
+def set_hub_message(
+    guild_id: int,
+    bracket: str,
+    message_id: int,
+) -> None:
+    with connect() as connection:
+        connection.execute(
+            """
+            UPDATE tournament_brackets
+            SET hub_message_id = ?
+            WHERE guild_id = ? AND bracket = ?
+            """,
+            (message_id, guild_id, bracket),
         )
         connection.commit()
 
@@ -290,6 +342,7 @@ class NewTournament:
     sheet_url: str | None
     signup_url: str | None
     created_by: int
+    status: str = "registration"
 
 
 def create_tournament(tournament: NewTournament) -> int:
@@ -311,9 +364,10 @@ def create_tournament(tournament: NewTournament) -> int:
                 forum_url,
                 sheet_url,
                 signup_url,
-                created_by
+                created_by,
+                status
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 tournament.guild_id,
@@ -333,6 +387,7 @@ def create_tournament(tournament: NewTournament) -> int:
                 tournament.sheet_url,
                 tournament.signup_url,
                 tournament.created_by,
+                tournament.status,
             ),
         )
         connection.commit()
@@ -416,14 +471,21 @@ def delete_tournament(tournament_id: int) -> None:
 
 
 def cancel_tournament(tournament_id: int) -> None:
+    set_status(tournament_id, "cancelled")
+
+
+def set_status(tournament_id: int, status: str) -> None:
+    if status not in STATUSES:
+        raise ValueError(f"Unknown status: {status}")
+
     with connect() as connection:
         connection.execute(
             """
             UPDATE tournaments
-            SET status = 'cancelled'
+            SET status = ?
             WHERE id = ?
             """,
-            (tournament_id,),
+            (status, tournament_id),
         )
         connection.commit()
 
@@ -463,6 +525,105 @@ def get_posts(tournament_id: int) -> list[sqlite3.Row]:
             """,
             (tournament_id,),
         ).fetchall()
+
+
+# ---- hub board ---------------------------------------------------------
+
+@dataclass(slots=True)
+class HubItem:
+    row: sqlite3.Row
+    post_url: str | None
+    lineup_count: int
+
+
+def active_tournaments(
+    guild_id: int,
+    bracket: str,
+) -> list[HubItem]:
+    """
+    Tournaments to list on a bracket's hub board.
+
+    A digit bracket lists the active tournaments whose rank range
+    reaches it. The public Scene hub lists every active tournament,
+    so people can see what exists above or below their range.
+
+    Ongoing tournaments come first, then the ones still taking
+    registrations, soonest deadline first. Each item links to the
+    announcement post in that same bracket when there is one (a
+    post in a private bracket is no use to the Scene audience).
+    """
+
+    with connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT *
+            FROM tournaments
+            WHERE guild_id = ?
+              AND status IN ('registration', 'ongoing')
+            ORDER BY
+                CASE status WHEN 'ongoing' THEN 0 ELSE 1 END,
+                registration_deadline,
+                id
+            """,
+            (guild_id,),
+        ).fetchall()
+
+        items: list[HubItem] = []
+
+        for row in rows:
+            if (
+                bracket != SCENE
+                and bracket
+                not in brackets_for_range(
+                    row["rank_min"],
+                    row["rank_max"],
+                )
+            ):
+                continue
+
+            post = connection.execute(
+                """
+                SELECT channel_id, message_id
+                FROM tournament_posts
+                WHERE tournament_id = ? AND bracket = ?
+                """,
+                (row["id"], bracket),
+            ).fetchone()
+
+            if row["team_size"] == 1:
+                count = connection.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM tournament_entries
+                    WHERE tournament_id = ?
+                    """,
+                    (row["id"],),
+                ).fetchone()[0]
+            else:
+                count = connection.execute(
+                    """
+                    SELECT COUNT(DISTINCT COALESCE(team_name, ''))
+                    FROM tournament_entries
+                    WHERE tournament_id = ?
+                    """,
+                    (row["id"],),
+                ).fetchone()[0]
+
+            items.append(
+                HubItem(
+                    row=row,
+                    post_url=(
+                        "https://discord.com/channels/"
+                        f"{guild_id}/{post['channel_id']}/"
+                        f"{post['message_id']}"
+                        if post
+                        else None
+                    ),
+                    lineup_count=int(count),
+                )
+            )
+
+    return items
 
 
 # --------------------------------------------------

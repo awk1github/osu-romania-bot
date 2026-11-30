@@ -122,6 +122,9 @@ CREATE TABLE IF NOT EXISTS tournament_brackets (
     posts_channel_id INTEGER,
     lft_channel_id INTEGER,
     ping_role_id INTEGER,
+    -- The #tournament-hub board: one message the bot keeps updated.
+    hub_channel_id INTEGER,
+    hub_message_id INTEGER,
     PRIMARY KEY (guild_id, bracket)
 );
 

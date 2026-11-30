@@ -140,10 +140,11 @@ Discord Bot/
 
 | Command | Description |
 |---------|-------------|
-| `/tournament setup` | Configure a rank bracket (4 Digit+, 5 Digit, 6 Digit or the public Tournament Scene): posts channel, staff role, ping role and LFT channel (Administrator only). |
+| `/tournament setup` | Configure a rank bracket (4 Digit+, 5 Digit, 6 Digit or the public Tournament Scene): posts channel, staff role, ping role, LFT channel and the `#tournament-hub` channel where the bot keeps a board of active tournaments (Administrator only). |
 | `/tournament config` | Show how every bracket is configured (Administrator only). |
-| `/tournament create` | Post a tournament announcement in the channel of every rank bracket it covers (staff of those brackets and administrators). Open-rank tournaments are administrators only. |
+| `/tournament create` | Post a tournament announcement in the channel of every rank bracket it covers (staff of those brackets and administrators). Open-rank tournaments are administrators only. Use `status: Already ongoing` for a tournament whose registration has already closed. |
 | `/tournament lineup` | Add or edit a tournament's lineup; every announcement post updates automatically (staff of the bracket(s) and administrators). |
+| `/tournament status` | Mark a tournament as registration open, ongoing or finished; posts and hub boards update automatically (staff of the bracket(s) and administrators). |
 | `/tournament cancel` | Cancel a tournament and mark all its posts as cancelled (staff of the bracket(s) and administrators). |
 | `/tournament pings` | Opt in or out of a bracket's tournament pings. |
 

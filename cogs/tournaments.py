@@ -10,7 +10,10 @@ from dotenv import load_dotenv
 from utils import tournaments as db
 from utils.embeds import EmbedFactory
 from utils.osu_api import OsuAPI
-from utils.tournament_embed import build_tournament_embed
+from utils.tournament_embed import (
+    build_hub_embed,
+    build_tournament_embed,
+)
 
 load_dotenv()
 
@@ -109,7 +112,8 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
 
     deadline_input = discord.ui.TextInput(
         label="Registration deadline (Romania time)",
-        placeholder=db.DATE_HELP,
+        placeholder="DD.MM.YYYY HH:MM - optional if already ongoing",
+        required=False,
         max_length=20,
     )
 
@@ -125,14 +129,18 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
 
     def __init__(
         self,
+        cog: "Tournaments",
         *,
         beginner_friendly: bool,
         start_date: datetime | None,
+        status: str,
     ) -> None:
         super().__init__()
 
+        self.cog = cog
         self.beginner_friendly = beginner_friendly
         self.start_date = start_date
+        self.status = status
 
     async def on_submit(
         self,
@@ -154,26 +162,55 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
             rank_min, rank_max = db.parse_rank_range(
                 self.rank_input.value
             )
-            deadline = db.parse_local_datetime(
-                self.deadline_input.value
-            )
             forum_url, sheet_url, signup_url = db.classify_links(
                 self.links_input.value or ""
             )
 
-            if deadline <= datetime.now(timezone.utc):
-                raise db.TournamentInputError(
-                    "The registration deadline is in the past."
+            now = datetime.now(timezone.utc)
+            deadline_text = (self.deadline_input.value or "").strip()
+
+            if self.status == "registration":
+                if not deadline_text:
+                    raise db.TournamentInputError(
+                        "A registration deadline is required for a "
+                        "tournament that is still open. (For one "
+                        "that is already running, use "
+                        "`status: Already ongoing` in the command.)"
+                    )
+
+                deadline = db.parse_local_datetime(deadline_text)
+
+                if deadline <= now:
+                    raise db.TournamentInputError(
+                        "The registration deadline is in the past. "
+                        "If registration is already closed, run "
+                        "`/tournament create` with "
+                        "`status: Already ongoing`."
+                    )
+
+                if (
+                    self.start_date is not None
+                    and self.start_date < deadline
+                ):
+                    raise db.TournamentInputError(
+                        "The tournament cannot start before "
+                        "the registration deadline."
+                    )
+
+            else:
+                # Already running: registration closed in the past,
+                # and the deadline may simply be unknown.
+                deadline = (
+                    db.parse_local_datetime(deadline_text)
+                    if deadline_text
+                    else now
                 )
 
-            if (
-                self.start_date is not None
-                and self.start_date < deadline
-            ):
-                raise db.TournamentInputError(
-                    "The tournament cannot start before "
-                    "the registration deadline."
-                )
+                if deadline > now:
+                    raise db.TournamentInputError(
+                        "An ongoing tournament cannot have a "
+                        "registration deadline in the future."
+                    )
 
         except db.TournamentInputError as error:
             await interaction.response.send_message(
@@ -267,6 +304,7 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
                 sheet_url=sheet_url,
                 signup_url=signup_url,
                 created_by=member.id,
+                status=self.status,
             )
         )
 
@@ -278,7 +316,14 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
         try:
             for bracket, channel in channels.items():
                 role_id = config[bracket]["ping_role_id"]
-                role = guild.get_role(role_id) if role_id else None
+
+                # A "new tournament" ping makes no sense for one
+                # that is already running.
+                role = (
+                    guild.get_role(role_id)
+                    if role_id and self.status == "registration"
+                    else None
+                )
 
                 message = await channel.send(
                     content=role.mention if role else None,
@@ -319,6 +364,8 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
                 message.channel.id,
                 message.id,
             )
+
+        await self.cog.refresh_hubs(guild, targets)
 
         links = "\n".join(
             f"• {db.bracket_label(bracket)}: {message.jump_url}"
@@ -478,6 +525,7 @@ class LineupModal(discord.ui.Modal, title="Edit lineup"):
         db.replace_lineup(self.tournament_id, entries)
 
         updated, failed = await self.cog.refresh_posts(guild, row)
+        await self.cog.refresh_hubs(guild, tournament_brackets(row))
 
         saved = db.get_entries(self.tournament_id)
         count, _, _ = db.lineup_display(saved, self.team_size)
@@ -589,6 +637,59 @@ class Tournaments(commands.Cog):
 
         return updated, failed
 
+    async def refresh_hubs(
+        self,
+        guild: discord.Guild,
+        brackets,
+    ) -> None:
+        """
+        Re-render the #tournament-hub board of the given brackets.
+
+        The public Scene board lists every active tournament, so it
+        is refreshed every time. A board whose message was deleted
+        is posted again. Problems here never block the command that
+        triggered the refresh.
+        """
+
+        config = db.get_brackets(guild.id)
+
+        for bracket in {*brackets, db.SCENE}:
+            settings = config.get(bracket)
+
+            if not settings or not settings["hub_channel_id"]:
+                continue
+
+            channel = guild.get_channel(settings["hub_channel_id"])
+
+            if not isinstance(channel, discord.TextChannel):
+                continue
+
+            embed = build_hub_embed(
+                db.bracket_label(bracket),
+                db.active_tournaments(guild.id, bracket),
+            )
+
+            if settings["hub_message_id"]:
+                try:
+                    await channel.get_partial_message(
+                        settings["hub_message_id"]
+                    ).edit(embed=embed)
+                    continue
+
+                except discord.NotFound:
+                    pass
+
+                except (discord.Forbidden, discord.HTTPException):
+                    continue
+
+            try:
+                message = await channel.send(embed=embed)
+
+            except (discord.Forbidden, discord.HTTPException):
+                continue
+
+            db.set_hub_message(guild.id, bracket, message.id)
+
     async def load_manageable(
         self,
         interaction: discord.Interaction,
@@ -682,6 +783,10 @@ class Tournaments(commands.Cog):
         staff_role="Staff of this bracket (not used for the Scene).",
         ping_role="Role members can opt in to for pings.",
         lft_channel="Looking-for-team channel (used by a later update).",
+        hub_channel=(
+            "#tournament-hub: where the active-tournaments board "
+            "is kept up to date."
+        ),
     )
     @app_commands.choices(bracket=BRACKET_CHOICES)
     @app_commands.default_permissions(administrator=True)
@@ -694,6 +799,7 @@ class Tournaments(commands.Cog):
         staff_role: discord.Role | None = None,
         ping_role: discord.Role | None = None,
         lft_channel: discord.TextChannel | None = None,
+        hub_channel: discord.TextChannel | None = None,
     ) -> None:
         guild = interaction.guild
 
@@ -740,18 +846,22 @@ class Tournaments(commands.Cog):
             )
             return
 
-        missing = missing_post_permissions(posts_channel, guild)
+        for channel in (posts_channel, hub_channel):
+            if channel is None:
+                continue
 
-        if missing:
-            await interaction.response.send_message(
-                embed=EmbedFactory.error(
-                    "Missing Channel Permission",
-                    f"In {posts_channel.mention} I am missing "
-                    f"**{missing}**.",
-                ),
-                ephemeral=True,
-            )
-            return
+            missing = missing_post_permissions(channel, guild)
+
+            if missing:
+                await interaction.response.send_message(
+                    embed=EmbedFactory.error(
+                        "Missing Channel Permission",
+                        f"In {channel.mention} I am missing "
+                        f"**{missing}**.",
+                    ),
+                    ephemeral=True,
+                )
+                return
 
         db.save_bracket(
             guild.id,
@@ -760,6 +870,7 @@ class Tournaments(commands.Cog):
             posts_channel_id=posts_channel.id,
             lft_channel_id=lft_channel.id if lft_channel else None,
             ping_role_id=ping_role.id if ping_role else None,
+            hub_channel_id=hub_channel.id if hub_channel else None,
         )
 
         await interaction.response.send_message(
@@ -772,6 +883,11 @@ class Tournaments(commands.Cog):
             ),
             ephemeral=True,
         )
+
+        # Answer first (Discord wants a reply within 3 seconds),
+        # then post or move the hub board.
+        if hub_channel is not None:
+            await self.refresh_hubs(guild, [key])
 
     @tournament.command(
         name="config",
@@ -828,6 +944,8 @@ class Tournaments(commands.Cog):
             f"**Ping role:** {mention_role(settings['ping_role_id'])}",
             f"**LFT channel:** "
             f"{mention_channel(settings['lft_channel_id'])}",
+            f"**Hub channel:** "
+            f"{mention_channel(settings['hub_channel_id'])}",
         ]
 
         if settings["bracket"] != db.SCENE:
@@ -853,12 +971,29 @@ class Tournaments(commands.Cog):
             "Start date (optional): "
             "DD.MM.YYYY HH:MM, Romania time."
         ),
+        status=(
+            "Pick 'Already ongoing' for a tournament whose "
+            "registration has already closed."
+        ),
+    )
+    @app_commands.choices(
+        status=[
+            app_commands.Choice(
+                name="Registration open",
+                value="registration",
+            ),
+            app_commands.Choice(
+                name="Already ongoing (registration closed)",
+                value="ongoing",
+            ),
+        ]
     )
     async def create(
         self,
         interaction: discord.Interaction,
         beginner_friendly: bool = False,
         start: str | None = None,
+        status: str = "registration",
     ) -> None:
         member = interaction.user
 
@@ -898,11 +1033,17 @@ class Tournaments(commands.Cog):
                 )
                 return
 
-            if start_date <= datetime.now(timezone.utc):
+            # A tournament that is already running has started.
+            if (
+                status == "registration"
+                and start_date <= datetime.now(timezone.utc)
+            ):
                 await interaction.response.send_message(
                     embed=EmbedFactory.error(
                         "Invalid Start Date",
-                        "The start date is in the past.",
+                        "The start date is in the past. If the "
+                        "tournament is already running, use "
+                        "`status: Already ongoing`.",
                     ),
                     ephemeral=True,
                 )
@@ -910,8 +1051,10 @@ class Tournaments(commands.Cog):
 
         await interaction.response.send_modal(
             CreateTournamentModal(
+                self,
                 beginner_friendly=beginner_friendly,
                 start_date=start_date,
+                status=status,
             )
         )
 
@@ -1008,6 +1151,7 @@ class Tournaments(commands.Cog):
             guild,
             db.get_tournament(tournament_id, guild.id),
         )
+        await self.refresh_hubs(guild, tournament_brackets(row))
 
         note = f"Updated **{updated}** announcement post(s)."
 
@@ -1026,8 +1170,92 @@ class Tournaments(commands.Cog):
             ephemeral=True,
         )
 
+    # --------------------------------------------------
+    # STATUS
+    # --------------------------------------------------
+
+    @tournament.command(
+        name="status",
+        description="Mark a tournament as open, ongoing or finished.",
+    )
+    @app_commands.describe(
+        tournament_id="Pick the tournament from the list.",
+        status="The new status.",
+    )
+    @app_commands.choices(
+        status=[
+            app_commands.Choice(
+                name="Registration open",
+                value="registration",
+            ),
+            app_commands.Choice(name="Ongoing", value="ongoing"),
+            app_commands.Choice(name="Finished", value="finished"),
+        ]
+    )
+    async def change_status(
+        self,
+        interaction: discord.Interaction,
+        tournament_id: int,
+        status: str,
+    ) -> None:
+        row = await self.load_manageable(interaction, tournament_id)
+
+        if row is None:
+            return
+
+        if row["status"] == "cancelled":
+            await interaction.response.send_message(
+                embed=EmbedFactory.warning(
+                    "Tournament Cancelled",
+                    f"Tournament #{tournament_id} was cancelled, "
+                    "so its status cannot change.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if row["status"] == status:
+            await interaction.response.send_message(
+                embed=EmbedFactory.warning(
+                    "Nothing To Change",
+                    f"Tournament #{tournament_id} already has this "
+                    "status.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+
+        db.set_status(tournament_id, status)
+
+        guild = interaction.guild
+        updated, failed = await self.refresh_posts(
+            guild,
+            db.get_tournament(tournament_id, guild.id),
+        )
+        await self.refresh_hubs(guild, tournament_brackets(row))
+
+        note = f"Updated **{updated}** announcement post(s)."
+
+        if failed:
+            note += (
+                f"\n⚠️ I could not update **{failed}** post(s) "
+                "(deleted, or I lost access to the channel)."
+            )
+
+        await interaction.followup.send(
+            embed=EmbedFactory.success(
+                "Status Changed",
+                f"**{row['name']}** (#{tournament_id}) is now "
+                f"**{status}**.\n{note}",
+            ),
+            ephemeral=True,
+        )
+
     @cancel.autocomplete("tournament_id")
     @lineup.autocomplete("tournament_id")
+    @change_status.autocomplete("tournament_id")
     async def tournament_id_autocomplete(
         self,
         interaction: discord.Interaction,
