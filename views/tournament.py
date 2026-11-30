@@ -646,7 +646,11 @@ class HubSelect(
 
         entries = db.get_entries(row["id"])
         embeds = [build_tournament_embed(row, entries)]
-        teams = scene_stats.team_embed(row, *scene_stats.team_lines(row["id"]))
+        teams = await asyncio.to_thread(
+            lambda: scene_stats.team_embed(
+                row, *scene_stats.team_lines(row["id"])
+            )
+        )
 
         if teams is not None:
             embeds.append(teams)
@@ -812,12 +816,20 @@ class HubPageButton(
 
         if self.page == "overview":
             embeds = [
-                scene_stats.overview_embed(scene_stats.overview(guild_id))
+                await asyncio.to_thread(
+                    lambda: scene_stats.overview_embed(
+                        scene_stats.overview(guild_id)
+                    )
+                )
             ]
         elif self.page == "players":
-            embeds = scene_stats.players_embeds(
-                scene_stats.player_stats(guild_id),
-                scene_stats.player_stats(guild_id, scene_stats.RECENT_DAYS),
+            embeds = await asyncio.to_thread(
+                lambda: scene_stats.players_embeds(
+                    scene_stats.player_stats(guild_id),
+                    scene_stats.player_stats(
+                        guild_id, scene_stats.RECENT_DAYS
+                    ),
+                )
             )
         elif self.page == "rankings":
             embeds = await asyncio.to_thread(scene_stats.rankings_embeds)
@@ -828,7 +840,13 @@ class HubPageButton(
             titles = await map_titles(scene_stats.listed_maps(stats))
             embeds = [scene_stats.map_pool_embed(stats, mods, titles)]
         elif self.page == "records":
-            embeds = [scene_stats.records_embed(scene_stats.records(guild_id))]
+            embeds = [
+                await asyncio.to_thread(
+                    lambda: scene_stats.records_embed(
+                        scene_stats.records(guild_id)
+                    )
+                )
+            ]
         elif self.page == "mine":
             account = scene_stats.linked_account(interaction.user.id)
 
@@ -842,7 +860,8 @@ class HubPageButton(
                 ]
             else:
                 embeds = [
-                    scene_stats.my_stats_embed(
+                    await asyncio.to_thread(
+                        scene_stats.my_stats_embed,
                         account["osu_id"],
                         account["osu_username"],
                         guild_id,
@@ -852,8 +871,10 @@ class HubPageButton(
             embeds = []
 
             for item in db.active_tournaments(guild_id, self.bracket):
-                embed = scene_stats.team_embed(
-                    item.row, *scene_stats.team_lines(item.row["id"])
+                embed = await asyncio.to_thread(
+                    lambda row=item.row: scene_stats.team_embed(
+                        row, *scene_stats.team_lines(row["id"])
+                    )
                 )
 
                 if embed is not None:

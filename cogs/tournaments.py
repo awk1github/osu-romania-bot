@@ -2357,6 +2357,24 @@ class Tournaments(commands.Cog):
         if status != "registration":
             await social.expire_lft(self.bot)
 
+    @staticmethod
+    def hub_embeds(guild_id: int, bracket: str):
+        """(items, embeds) of a hub board. Blocking: run in a thread."""
+
+        items = db.active_tournaments(guild_id, bracket)
+        summary = scene_stats.overview(guild_id)
+        review = submit.get_settings(guild_id)
+        embeds = hub.build_hub(
+            db.bracket_label(bracket),
+            items,
+            hub.recent_results(guild_id, bracket),
+            review["review_channel_id"] if review else None,
+            fact=scene_stats.fun_fact(summary),
+            cards=scene_stats.hub_cards(guild_id, summary),
+        )
+
+        return items, embeds
+
     async def refresh_hubs(
         self,
         guild: discord.Guild,
@@ -2384,16 +2402,10 @@ class Tournaments(commands.Cog):
             if not isinstance(channel, discord.TextChannel):
                 continue
 
-            items = db.active_tournaments(guild.id, bracket)
-            summary = scene_stats.overview(guild.id)
-            review = submit.get_settings(guild.id)
-            embeds = hub.build_hub(
-                db.bracket_label(bracket),
-                items,
-                hub.recent_results(guild.id, bracket),
-                review["review_channel_id"] if review else None,
-                fact=scene_stats.fun_fact(summary),
-                cards=scene_stats.hub_cards(guild.id, summary),
+            # The statistics read the database and refit the ratings,
+            # which takes a while: keep that off the event loop.
+            items, embeds = await asyncio.to_thread(
+                self.hub_embeds, guild.id, bracket
             )
             view = hub_view(bracket, [item.row for item in items])
 
@@ -2535,10 +2547,14 @@ class Tournaments(commands.Cog):
             await server_only(interaction)
             return
 
+        # Acknowledge at once: anything slow on the bot (a refit of the
+        # ratings, say) must not eat the 3 seconds Discord allows.
+        await interaction.response.defer(ephemeral=True)
+
         key = bracket.value
 
         if key == db.SCENE and staff_role is not None:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=EmbedFactory.error(
                     "No Staff Role Needed",
                     "Open tournaments in the Tournament Scene are "
@@ -2550,7 +2566,7 @@ class Tournaments(commands.Cog):
 
         for role in (staff_role, ping_role):
             if role is not None and role.is_default():
-                await interaction.response.send_message(
+                await interaction.followup.send(
                     embed=EmbedFactory.error(
                         "Invalid Role",
                         "The `@everyone` role cannot be used here.",
@@ -2562,7 +2578,7 @@ class Tournaments(commands.Cog):
         if ping_role is not None and (
             ping_role.managed or ping_role >= guild.me.top_role
         ):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=EmbedFactory.error(
                     "Role Too High",
                     (
@@ -2581,7 +2597,7 @@ class Tournaments(commands.Cog):
             missing = missing_post_permissions(channel, guild)
 
             if missing:
-                await interaction.response.send_message(
+                await interaction.followup.send(
                     embed=EmbedFactory.error(
                         "Missing Channel Permission",
                         f"In {channel.mention} I am missing "
@@ -2601,7 +2617,7 @@ class Tournaments(commands.Cog):
             hub_channel_id=hub_channel.id if hub_channel else None,
         )
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=EmbedFactory.success(
                 f"{db.bracket_label(key)} Configured",
                 self.describe_bracket(
