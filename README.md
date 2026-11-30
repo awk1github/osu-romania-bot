@@ -136,6 +136,16 @@ Discord Bot/
 
 ---
 
+### Tournaments
+
+| Command | Description |
+|---------|-------------|
+| `/tournament setup` | Set the tournament manager role and the announcement channel (Administrator only). |
+| `/tournament create` | Post a tournament announcement (managers and administrators). |
+| `/tournament cancel` | Cancel a tournament and mark its post as cancelled (managers and administrators). |
+
+---
+
 ### Utility
 
 | Command | Description |

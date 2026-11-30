@@ -105,6 +105,94 @@ ON achievement_events (osu_id);
 
 CREATE INDEX IF NOT EXISTS idx_warnings_user_id
 ON warnings (user_id);
+
+-- --------------------------------------------------
+-- TOURNAMENTS
+-- All dates are stored as UTC ISO-8601 strings
+-- (e.g. 2026-12-10T18:00:00+00:00).
+-- --------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS tournament_settings (
+    guild_id INTEGER PRIMARY KEY,
+    manager_role_id INTEGER,
+    announce_channel_id INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS tournaments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    format TEXT NOT NULL,
+    team_size INTEGER NOT NULL DEFAULT 1,
+    rank_min INTEGER,
+    rank_max INTEGER,
+    beginner_friendly INTEGER NOT NULL DEFAULT 0,
+    registration_deadline TEXT NOT NULL,
+    start_date TEXT,
+    forum_url TEXT,
+    sheet_url TEXT,
+    signup_url TEXT,
+    status TEXT NOT NULL DEFAULT 'registration'
+        CHECK (status IN (
+            'registration',
+            'ongoing',
+            'finished',
+            'cancelled'
+        )),
+    channel_id INTEGER,
+    message_id INTEGER,
+    reminded_24h INTEGER NOT NULL DEFAULT 0,
+    reminded_1h INTEGER NOT NULL DEFAULT 0,
+    created_by INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS tournament_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tournament_id INTEGER NOT NULL
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    osu_id INTEGER NOT NULL,
+    osu_username TEXT NOT NULL,
+    team_name TEXT,
+    round_reached TEXT,
+    placement INTEGER,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (tournament_id, osu_id)
+);
+
+CREATE TABLE IF NOT EXISTS tournament_matches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tournament_id INTEGER NOT NULL
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    mp_id INTEGER NOT NULL,
+    stage TEXT,
+    played_at TEXT,
+    UNIQUE (tournament_id, mp_id)
+);
+
+CREATE TABLE IF NOT EXISTS tournament_match_scores (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id INTEGER NOT NULL
+        REFERENCES tournament_matches (id) ON DELETE CASCADE,
+    game_id INTEGER NOT NULL,
+    beatmap_id INTEGER NOT NULL,
+    osu_id INTEGER NOT NULL,
+    score INTEGER NOT NULL,
+    accuracy REAL,
+    mods TEXT,
+    team TEXT,
+    passed INTEGER NOT NULL DEFAULT 1,
+    UNIQUE (match_id, game_id, osu_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tournaments_status_deadline
+ON tournaments (status, registration_deadline);
+
+CREATE INDEX IF NOT EXISTS idx_tournament_entries_osu_id
+ON tournament_entries (osu_id);
+
+CREATE INDEX IF NOT EXISTS idx_tournament_match_scores_osu_id
+ON tournament_match_scores (osu_id);
 """
 
 def initialize_database() -> None:
