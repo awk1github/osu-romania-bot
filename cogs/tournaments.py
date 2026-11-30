@@ -897,11 +897,13 @@ def wiki_embed(page: wiki_data.Wiki) -> discord.Embed:
             "",
         )
 
-        head = (
-            f"**{key}** — {names}"
-            if members[0].team
-            else f"**{names}**"
+        # Solo tournaments: a player's own name is not a team.
+        is_team = bool(members[0].team) and not all(
+            db.normalize_name(member.team or "")
+            == db.normalize_name(member.username)
+            for member in members
         )
+        head = f"**{key}** — {names}" if is_team else f"**{names}**"
         lines.append(head + (f" · {finish}" if finish else ""))
 
     chunks = stats.chunk_lines(lines)

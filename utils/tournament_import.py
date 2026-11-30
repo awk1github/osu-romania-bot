@@ -522,6 +522,19 @@ def summarize_match(
         if titled:
             team_a = titled.group(1).strip()
             team_b = titled.group(2).strip()
+
+            # A solo tournament played as 1v1 team lobbies: the title
+            # names the two players, but not necessarily red first.
+            # The sides the scores say are the truth.
+            by_side = {p.side: p.username for p in players if p.side}
+
+            if (
+                len(players) == 2
+                and set(by_side) == {"a", "b"}
+                and {db.normalize_name(team_a), db.normalize_name(team_b)}
+                == {db.normalize_name(n) for n in by_side.values()}
+            ):
+                team_a, team_b = by_side["a"], by_side["b"]
         elif not team_mode:
             by_side = {p.side: p.username for p in players}
             team_a, team_b = by_side.get("a"), by_side.get("b")
