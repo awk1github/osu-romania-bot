@@ -38,6 +38,7 @@ class Overview:
     top_map: tuple[int, int] | None = None  # beatmap id, times played
     top_player: tuple[str, int] | None = None  # name, rating
     rated: int = 0
+    ignored: int = 0  # stored scores that are not valid
 
 
 def recent_months(now: datetime, count: int = MONTHS_SHOWN) -> list[str]:
@@ -101,7 +102,8 @@ def overview(guild_id: int, now: datetime | None = None) -> Overview:
         data.scores = conn.execute(
             f"SELECT COUNT(*) FROM tournament_match_scores s"
             f" JOIN tournament_matches m ON m.id = s.match_id"
-            f" WHERE m.tournament_id IN ({ids})",
+            f" WHERE m.tournament_id IN ({ids})"
+            f" AND {skill.valid_sql(conn)}",
             (guild_id,),
         ).fetchone()[0]
 
@@ -110,6 +112,7 @@ def overview(guild_id: int, now: datetime | None = None) -> Overview:
             f" s.game_id) AS n FROM tournament_match_scores s"
             f" JOIN tournament_matches m ON m.id = s.match_id"
             f" WHERE m.tournament_id IN ({ids})"
+            f" AND {skill.valid_sql(conn)}"
             f" GROUP BY s.beatmap_id ORDER BY n DESC, b LIMIT 1",
             (guild_id,),
         ).fetchone()
@@ -130,6 +133,7 @@ def overview(guild_id: int, now: datetime | None = None) -> Overview:
             & set(names)
         )
 
+    data.ignored = skill.ignored_scores()
     data.months = [(m, *per_month[m]) for m in wanted]
     board = skill.leaderboard()
     data.rated = len(board)
@@ -231,9 +235,15 @@ def overview_embed(data: Overview) -> discord.Embed:
             inline=False,
         )
 
-    embed.set_footer(
-        text="Based on the tournaments imported into the bot"
-    )
+    note = "Based on the tournaments imported into the bot"
+
+    if data.ignored:
+        note += (
+            f" · {data.ignored:,} scores ignored "
+            "(not NoFail + ScoreV2)"
+        )
+
+    embed.set_footer(text=note)
 
     return embed
 
@@ -507,6 +517,7 @@ def player_stats(
             FROM tournament_match_scores s
             JOIN tournament_matches m ON m.id = s.match_id
             WHERE {guild}{where} AND s.passed = 1
+              AND {skill.valid_sql(conn)}
             ORDER BY s.score DESC
             """,
             (guild_id, *extra),
@@ -644,6 +655,8 @@ def match_text(record: MatchRecord) -> str:
 
 
 def decided_matches(guild_id: int) -> list[tuple[int, MatchRecord]]:
+    """Decided matches with at least one Romanian player in them."""
+
     with db.connect() as conn:
         rows = conn.execute(
             """
@@ -655,6 +668,11 @@ def decided_matches(guild_id: int) -> list[tuple[int, MatchRecord]]:
               AND m.points_a IS NOT NULL AND m.points_b IS NOT NULL
               AND m.points_a != m.points_b
               AND m.team_a IS NOT NULL AND m.team_b IS NOT NULL
+              AND EXISTS (
+                  SELECT 1 FROM tournament_match_players p
+                  WHERE p.match_id = m.id AND p.played = 1
+                    AND p.country_code = 'RO'
+              )
             """,
             (guild_id,),
         ).fetchall()
@@ -891,24 +909,28 @@ def my_stats_embed(osu_id: int, username: str, guild_id: int) -> discord.Embed:
 # SMALL CARDS FOR THE HUB MESSAGE
 # --------------------------------------------------
 
-def hub_cards(guild_id: int, data: Overview) -> list[discord.Embed]:
-    """Compact stat cards shown on the hub board itself."""
+def hub_cards(
+    guild_id: int,
+    data: Overview,
+) -> list[tuple[str, str, bool]]:
+    """(title, text, inline) blocks for the hub's stats embed."""
 
     medals = ["🥇", "🥈", "🥉", "4.", "5."]
-    cards = []
+    blocks = []
 
     leaders = skill.leaderboard()[:5]
 
     if leaders:
-        card = discord.Embed(
-            title="🏅 Top rated",
-            description="\n".join(
-                f"{medals[i]} **{name}** · {skill.rating_text(r)} {r.tier}"
-                for i, (_, name, r) in enumerate(leaders)
-            ),
-            color=discord.Color.gold(),
+        blocks.append(
+            (
+                "🏅 Top rated",
+                "\n".join(
+                    f"{medals[i]} **{name}**\n\u2003{skill.rating_text(r)} · {r.tier}"
+                    for i, (_, name, r) in enumerate(leaders)
+                ),
+                True,
+            )
         )
-        cards.append(card)
 
     recent = top(
         player_stats(guild_id, RECENT_DAYS),
@@ -917,34 +939,32 @@ def hub_cards(guild_id: int, data: Overview) -> list[discord.Embed]:
     )
 
     if recent:
-        cards.append(
-            discord.Embed(
-                title=f"🔥 In form · last {RECENT_DAYS} days",
-                description="\n".join(
-                    f"{medals[i]} **{p.name}** · "
+        blocks.append(
+            (
+                f"🔥 In form · {RECENT_DAYS} days",
+                "\n".join(
+                    f"{medals[i]} **{p.name}**\n\u2003"
                     f"{p.matches_won}-{p.matches_lost} in matches"
                     for i, p in enumerate(recent)
                 ),
-                color=discord.Color.orange(),
+                True,
             )
         )
 
-    if data.months and len(data.months) >= 2:
+    if len(data.months) >= 2:
         (_, t_now, m_now), (_, t_prev, m_prev) = data.months[-1], data.months[-2]
-        cards.append(
-            discord.Embed(
-                title="📈 Scene pulse",
-                description=(
-                    f"**This month:** {t_now} tournaments · {m_now} matches\n"
-                    f"**Last month:** {t_prev} tournaments · {m_prev} matches\n"
-                    f"**Overall:** {data.matches:,} matches · "
-                    f"{data.maps:,} maps · {data.players} players"
-                ),
-                color=discord.Color.green(),
+        blocks.append(
+            (
+                "📈 Scene pulse",
+                f"**This month:** {t_now} tournaments · {m_now} matches\n"
+                f"**Last month:** {t_prev} tournaments · {m_prev} matches\n"
+                f"**Overall:** {data.matches:,} matches · "
+                f"{data.maps:,} maps · {data.players} players",
+                False,
             )
         )
 
-    return cards
+    return blocks
 
 
 # --------------------------------------------------
@@ -1153,7 +1173,7 @@ def map_stats(guild_id: int) -> tuple[list[MapStat], dict[str, int]]:
 
     with db.connect() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT s.beatmap_id, s.mods, s.score, s.passed, s.osu_id,
                    m.tournament_id
             FROM tournament_match_scores s
@@ -1161,6 +1181,7 @@ def map_stats(guild_id: int) -> tuple[list[MapStat], dict[str, int]]:
             WHERE m.tournament_id IN
                 (SELECT id FROM tournaments WHERE guild_id = ?)
               AND m.kind = 'match'
+              AND {skill.valid_sql(conn)}
             """,
             (guild_id,),
         ).fetchall()
@@ -1375,11 +1396,12 @@ def head_to_head(
         best: dict[int, dict[tuple[int, str], int]] = {a[0]: {}, b[0]: {}}
 
         for row in conn.execute(
-            """
+            f"""
             SELECT s.osu_id, s.beatmap_id, s.mods, s.score
             FROM tournament_match_scores s
             JOIN tournament_matches m ON m.id = s.match_id
             WHERE s.osu_id IN (?, ?) AND s.passed = 1
+              AND {skill.valid_sql(conn)}
               AND m.tournament_id IN
                   (SELECT id FROM tournaments WHERE guild_id = ?)
             """,

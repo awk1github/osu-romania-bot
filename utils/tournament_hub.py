@@ -143,14 +143,11 @@ def links_of(row, post_url: str | None) -> str:
     return " · ".join(links)
 
 
-def tournament_list(
+def list_lines(
     items: list[db.HubItem],
     now: datetime | None = None,
-) -> discord.Embed | None:
+) -> str:
     """A compact list: status, title and when registration closes."""
-
-    if not items:
-        return None
 
     lines = []
 
@@ -175,11 +172,7 @@ def tournament_list(
     if len(items) > MAX_LISTED:
         lines.append(f"*…and {len(items) - MAX_LISTED} more*")
 
-    return discord.Embed(
-        title="📋 Active tournaments",
-        description="\n\n".join(lines)[:4000],
-        color=discord.Color.blue(),
-    )
+    return "\n\n".join(lines)
 
 
 def header(
@@ -217,6 +210,11 @@ def header(
             f"{discord_timestamp(soonest.row['registration_deadline'], 'R')}"
         )
 
+    if items:
+        sections.append(
+            "📋 **Active tournaments**\n" + list_lines(items, now)
+        )
+
     if fact:
         sections.append(f"💡 **Did you know?**\n{fact}")
 
@@ -233,7 +231,7 @@ def header(
 
     embed = discord.Embed(
         title=f"🏆 {label} Tournament Hub",
-        description="\n\n".join(sections),
+        description="\n\n".join(sections)[:4000],
         color=discord.Color.gold(),
     )
     embed.set_footer(text="osu!Romania • updates automatically")
@@ -242,7 +240,7 @@ def header(
     return embed
 
 
-def results_embed(results: list[Result]) -> discord.Embed | None:
+def results_text(results: list[Result]) -> str | None:
     if not results:
         return None
 
@@ -257,14 +255,12 @@ def results_embed(results: list[Result]) -> discord.Embed | None:
             except ValueError:
                 pass
 
-        parts.append(f"🥇 {result.winner}" if result.winner else "winner not recorded")
+        parts.append(
+            f"🥇 {result.winner}" if result.winner else "winner not recorded"
+        )
         lines.append("• " + " — ".join(parts))
 
-    return discord.Embed(
-        title="📜 Recent results",
-        description="\n".join(lines)[:4000],
-        color=discord.Color.dark_grey(),
-    )
+    return "\n".join(lines)[:1000]
 
 
 def _size(embed: discord.Embed) -> int:
@@ -277,6 +273,27 @@ def _size(embed: discord.Embed) -> int:
     return total
 
 
+def stats_embed(
+    blocks: list[tuple[str, str, bool]] | None,
+    results: list[Result],
+) -> discord.Embed | None:
+    """The second embed: stat blocks and the latest results."""
+
+    embed = discord.Embed(
+        title="📊 Scene at a glance", color=discord.Color.blue()
+    )
+
+    for title, text, inline in blocks or []:
+        embed.add_field(name=title, value=text[:1000], inline=inline)
+
+    recent = results_text(results)
+
+    if recent:
+        embed.add_field(name="📜 Recent results", value=recent, inline=False)
+
+    return embed if embed.fields else None
+
+
 def build_hub(
     label: str,
     items: list[db.HubItem],
@@ -284,32 +301,20 @@ def build_hub(
     submit_channel_id: int | None = None,
     now: datetime | None = None,
     fact: str | None = None,
-    cards: list[discord.Embed] | None = None,
+    cards: list[tuple[str, str, bool]] | None = None,
 ) -> list[discord.Embed]:
     """
-    The embeds of one hub message: header, the list of active
-    tournaments, stat cards and recent results. Optional parts are
-    dropped from the end when the message would be too long.
+    The hub message: one embed with the overview and the list of
+    tournaments, and one with the stats. The stats are dropped when
+    the message would be too long.
     """
 
-    listing = tournament_list(items, now)
-    recent = results_embed(results)
-    optional = [*(cards or [])]
+    embeds = [header(label, items, submit_channel_id, now, fact)]
+    stats = stats_embed(cards, results)
 
-    if recent is not None:
-        optional.append(recent)
-
-    base = [header(label, items, submit_channel_id, now, fact)]
-
-    if listing is not None:
-        base.append(listing)
-
-    embeds = base + optional
-
-    while len(embeds) > len(base) and (
-        sum(_size(e) for e in embeds) > CHARACTER_BUDGET
-        or len(embeds) > 10
+    if stats is not None and (
+        sum(_size(e) for e in [*embeds, stats]) <= CHARACTER_BUDGET
     ):
-        embeds.pop()
+        embeds.append(stats)
 
     return embeds

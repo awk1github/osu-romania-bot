@@ -51,31 +51,118 @@ SPREAD = 200
 
 ITERATIONS = 40
 
-# Tiers by rating: fixed steps of half a standard deviation from the
-# average, so a tier means the same thing as more tournaments arrive
-# (roughly: Bronze is the lower third, Gold the middle, Master the top
-# 7% and Grandmaster the top 2%). Provisional ratings are Unranked.
-TIERS = [
-    (1400, "Grandmaster"),
-    (1300, "Master"),
-    (1200, "Diamond"),
-    (1100, "Platinum"),
-    (1000, "Gold"),
-    (900, "Silver"),
+# Tiers by rating. Each tier holds four divisions of 25 points
+# (1 is the lowest, 4 the highest); Grandmaster has no divisions.
+# Silver starts at 900 and a full tier is 100 points from there, so
+# a tier still means the same thing as more tournaments arrive
+# (roughly: Bronze is the lower third, Gold the middle, Master the
+# top 7% and Grandmaster the top 2%). Provisional ratings are
+# Unranked.
+DIVISION_POINTS = 25
+DIVISIONS = 4
+TIER_STARTS = [
+    ("Silver", 900),
+    ("Gold", 1000),
+    ("Platinum", 1100),
+    ("Diamond", 1200),
+    ("Master", 1300),
 ]
-LOWEST_TIER = "Bronze"
+GRANDMASTER = ("Grandmaster", 1400)
+BRONZE_TOP = 900  # Bronze 4 ends here; Bronze 1 has no lower limit
 UNRANKED = "Unranked"
+
+
+def _build_floors() -> list[tuple[int, str]]:
+    floors: list[tuple[int, str]] = [(-10**9, "Bronze 1")]
+
+    for division in range(2, DIVISIONS + 1):
+        floors.append(
+            (
+                BRONZE_TOP - (DIVISIONS - division + 1) * DIVISION_POINTS,
+                f"Bronze {division}",
+            )
+        )
+
+    for name, start in TIER_STARTS:
+        for division in range(1, DIVISIONS + 1):
+            floors.append(
+                (start + (division - 1) * DIVISION_POINTS, f"{name} {division}")
+            )
+
+    floors.append((GRANDMASTER[1], GRANDMASTER[0]))
+
+    return floors
+
+
+# (lowest rating, name), lowest first.
+TIER_FLOORS = _build_floors()
 
 
 def tier_of(rating: int, provisional: bool = False) -> str:
     if provisional:
         return UNRANKED
 
-    for floor, name in TIERS:
-        if rating >= floor:
-            return name
+    name = TIER_FLOORS[0][1]
 
-    return LOWEST_TIER
+    for floor, label in TIER_FLOORS:
+        if rating >= floor:
+            name = label
+
+    return name
+
+
+def next_tier_of(rating: int) -> tuple[str, int] | None:
+    """(name, points still needed) of the next division, if any."""
+
+    for floor, label in TIER_FLOORS:
+        if rating < floor:
+            return label, floor - rating
+
+    return None
+
+
+# --------------------------------------------------
+# VALID SCORES
+# --------------------------------------------------
+
+# Tournament standard: NoFail and ScoreV2 on. ScoreV2 scores stay
+# around one million (times the mod multipliers); anything far above
+# that was set under another scoring and would wreck the ratings.
+MAX_VALID_SCORE = 2_000_000
+
+
+def valid_sql(conn, alias: str = "s") -> str:
+    """
+    An SQL condition keeping only valid scores of the given alias.
+
+    V2 is only required once the stored data shows it at all (when no
+    score carries the V2 mod, the API simply does not report it and
+    requiring it would throw everything away).
+    """
+
+    parts = [
+        f"{alias}.mods LIKE '%NF%'",
+        f"{alias}.score <= {MAX_VALID_SCORE}",
+    ]
+
+    if conn.execute(
+        "SELECT 1 FROM tournament_match_scores "
+        "WHERE mods LIKE '%V2%' LIMIT 1"
+    ).fetchone():
+        parts.append(f"{alias}.mods LIKE '%V2%'")
+
+    return "(" + " AND ".join(parts) + ")"
+
+
+def ignored_scores() -> int:
+    """How many stored scores are not valid and so are not counted."""
+
+    with db.connect() as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM tournament_match_scores s WHERE NOT "
+            + valid_sql(conn)
+        ).fetchone()[0]
+
 
 # Mods that do not change what a score means.
 _IGNORED_MODS = {"NF", "SD", "PF", "TD", "MR", "CL"}
@@ -261,22 +348,24 @@ def load_rows(
     those of matches played earlier, to see how ratings looked then.
     """
 
-    query = (
-        "SELECT s.osu_id, s.beatmap_id, s.mods, s.score "
-        "FROM tournament_match_scores s "
-    )
-    args: tuple = ()
-
-    if before:
-        query += (
-            "JOIN tournament_matches m ON m.id = s.match_id "
-            "WHERE s.passed = 1 AND s.score > 0 AND m.played_at < ?"
-        )
-        args = (before,)
-    else:
-        query += "WHERE s.passed = 1 AND s.score > 0"
-
     with db.connect() as conn:
+        query = (
+            "SELECT s.osu_id, s.beatmap_id, s.mods, s.score "
+            "FROM tournament_match_scores s "
+        )
+        args: tuple = ()
+        valid = valid_sql(conn)
+
+        if before:
+            query += (
+                "JOIN tournament_matches m ON m.id = s.match_id "
+                f"WHERE s.passed = 1 AND s.score > 0 AND {valid} "
+                "AND m.played_at < ?"
+            )
+            args = (before,)
+        else:
+            query += f"WHERE s.passed = 1 AND s.score > 0 AND {valid}"
+
         return [
             (r["osu_id"], r["beatmap_id"], r["mods"] or "", r["score"])
             for r in conn.execute(query, args)
@@ -479,12 +568,8 @@ def details(all_ratings: Ratings, osu_id: int) -> Details | None:
         below = sum(1 for value in established if value < rating.rating)
         percentile = 100 * below / len(established)
 
-    next_tier = points = None
-
-    for floor, name in sorted(TIERS):
-        if rating.rating < floor:
-            next_tier, points = name, floor - rating.rating
-            break
+    following = next_tier_of(rating.rating)
+    next_tier, points = following if following else (None, None)
 
     return Details(
         rating=rating,
