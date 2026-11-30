@@ -69,6 +69,26 @@ MAX_EXTRA_NAME = 25
 
 _URL = re.compile(r"https?://|osu\.ppy\.sh", re.IGNORECASE)
 
+# Texts that sit alone on a row of a team list without being a team:
+# "Avg Rank: #906", "702 registered players", "D1 Team Listing".
+_NOT_A_TEAM_TEXT = re.compile(
+    r"avg\.?\s*rank|average\s*rank|\brank\s*[:#]|registered|"
+    r"\b(?:team|player)s?\s+(?:listing|list)\b|^\d+\s+(?:players|teams)\b|"
+    r"^[#=@]"
+)
+
+# Header cells of a match table: team 1 | score | team 2 | mp link.
+TEAM_ONE = {"team 1", "team a", "team1", "player 1", "player a"}
+TEAM_TWO = {"team 2", "team b", "team2", "player 2", "player b"}
+
+# 'Div 2', 'Division II', 'D3' at the start of a tab name.
+_DIVISION = re.compile(
+    r"^\s*(?:div(?:ision)?\.?\s*([0-9]+|[ivx]+|[a-d])|d([0-9]+))\b",
+    re.IGNORECASE,
+)
+PLACEHOLDERS = {"tbd", "tba", "-", "?", "winner", "loser"}
+_ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6}
+
 
 def _norm(text: str | None) -> str:
     return db.normalize_name(text or "")
@@ -84,7 +104,50 @@ def _looks_like_team(key: str) -> bool:
         and normalize_stage(key) is None
         and not key.startswith(("player ", "captain"))
         and not _URL.search(key)
+        and not _NOT_A_TEAM_TEXT.search(key)
+        and not _is_number(key)
     )
+
+
+_LABEL = re.compile(r"^(?:captain|player\s*\d+|sub(?:stitute)?s?\s*\d*)\b")
+
+
+def _filled(row: Row) -> int:
+    """Cells of a row that hold something other than a role label."""
+
+    return sum(
+        1
+        for cell in row
+        if _visible(cell) and not _LABEL.match(_norm(_visible(cell)))
+    )
+
+
+def _is_number(text: str) -> bool:
+    try:
+        float(text.replace(",", "."))
+    except ValueError:
+        return False
+
+    return True
+
+
+def division_of_tab(tab: str) -> str | None:
+    """'Division 2' for tabs like 'D2 Teams' or 'Div 2 Players'."""
+
+    found = _DIVISION.match(tab)
+
+    if not found:
+        return None
+
+    value = (found.group(1) or found.group(2)).lower()
+
+    if value.isdigit():
+        return f"Division {int(value)}"
+
+    if value in _ROMAN:
+        return f"Division {_ROMAN[value]}"
+
+    return f"Division {value.upper()}"
 
 
 def _starts_team(filled_counts: list[int], r: int) -> bool:
@@ -107,7 +170,8 @@ def _visible(cell: Cell) -> str:
     """The text a person sees in a cell ('' if there is none)."""
 
     for text in cell:
-        if text and not _URL.search(text):
+        # (a formula is not what a person sees)
+        if text and not _URL.search(text) and not text.startswith("="):
             return text.strip()
 
     return ""
@@ -120,6 +184,12 @@ class SheetLink:
     match_id: int
     # Visible text of every cell in the link's row.
     row: tuple[str, ...]
+    division: str | None = None
+    # What the sheet's own match table says (team 1 | score | team 2).
+    team1: str | None = None
+    team2: str | None = None
+    score1: int | None = None
+    score2: int | None = None
 
 
 @dataclass(slots=True)
@@ -128,6 +198,10 @@ class SheetScan:
     # osu id -> (username, team) for known players found in the
     # sheet's team list.
     roster: dict[int, tuple[str, str]] = field(default_factory=dict)
+    # The same per division (None: tabs without one).
+    rosters: dict[str | None, dict[int, tuple[str, str]]] = field(
+        default_factory=dict
+    )
     # Normalised team headings found in the team list. A player may be
     # named like a team (a user called "Romania"), so these are never
     # read as that player.
@@ -135,6 +209,17 @@ class SheetScan:
     # Players listed under a Romanian team heading whom the bot does
     # not know yet: normalised name -> name as written.
     romanian_extra: dict[str, str] = field(default_factory=dict)
+
+    def roster_for(
+        self,
+        division: str | None,
+    ) -> dict[int, tuple[str, str]]:
+        """The team list of a division (all of them when it has none)."""
+
+        if division is None:
+            return self.roster
+
+        return self.rosters.get(division, {})
 
     def listed_for(
         self,
@@ -149,6 +234,7 @@ class SheetScan:
 
         cells = {_norm(text) for text in link.row if text}
         found: dict[int, tuple[str, str | None]] = {}
+        roster = self.roster_for(link.division)
 
         for cell in cells:
             if cell in self.team_names:
@@ -157,14 +243,152 @@ class SheetScan:
             osu_id = known.get(cell)
 
             if osu_id is not None:
-                team = self.roster.get(osu_id, (None, None))[1]
+                team = roster.get(osu_id, (None, None))[1]
                 found[osu_id] = (names.get(osu_id, cell), team)
 
-        for osu_id, (username, team) in self.roster.items():
+        for osu_id, (username, team) in roster.items():
             if _norm(team) in cells:
                 found.setdefault(osu_id, (username, team))
 
         return found
+
+
+def _staff_columns(rows: list[Row]) -> set[int]:
+    """Columns headed 'referee', 'streamer'... anywhere in a tab."""
+
+    columns: set[int] = set()
+
+    for row in rows:
+        for c, cell in enumerate(row):
+            if _norm(_visible(cell)) in STAFF_HEADERS:
+                columns.add(c)
+
+    return columns
+
+
+def _match_headers(rows: list[Row]) -> list[tuple[int, int, int]]:
+    """(row, team 1 column, team 2 column) of each match table header."""
+
+    headers = []
+
+    for r, row in enumerate(rows):
+        one = two = None
+
+        for c, cell in enumerate(row):
+            key = _norm(_visible(cell))
+
+            if key in TEAM_ONE:
+                one = c
+            elif key in TEAM_TWO:
+                two = c
+
+        if one is not None and two is not None:
+            headers.append((r, one, two))
+
+    return headers
+
+
+def _table_row(
+    row: Row,
+    r: int,
+    headers: list[tuple[int, int, int]],
+) -> tuple[str | None, str | None, int | None, int | None]:
+    """Team names and score a match row gives under its table header."""
+
+    if not headers:
+        return None, None, None, None
+
+    above = [header for header in headers if header[0] < r]
+    _, one, two = above[-1] if above else headers[0]
+
+    def text(c: int) -> str | None:
+        # A header can sit one or two columns left of the name (merged
+        # cells), so look a little to the right.
+        for cell in row[c : c + 3]:
+            value = _visible(cell)
+
+            if value and _looks_like_team(_norm(value)):
+                return value
+
+        return None
+
+    left, right = sorted((one, two))
+    scores = []
+
+    for cell in row[left + 1 : right]:
+        value = _visible(cell)
+
+        if _is_number(value):
+            scores.append(int(float(value)))
+
+    score1, score2 = (
+        (scores[0], scores[1]) if len(scores) >= 2 else (None, None)
+    )
+
+    if one > two:
+        score1, score2 = score2, score1
+
+    return text(one), text(two), score1, score2
+
+
+def apply_sheet_result(summary: Any, link: SheetLink) -> None:
+    """
+    Use the sheet's own match table for team names and the score.
+
+    The lobby title can be missing or spelled differently, and a
+    sheet row is what the organisers recorded. Which team is red is
+    taken from the title or, failing that, from the games: the
+    computed score must agree with the sheet's.
+    """
+
+    summary.division = link.division
+
+    if summary.kind != "match" or not (link.team1 and link.team2):
+        return
+
+    if {_norm(link.team1), _norm(link.team2)} & PLACEHOLDERS:
+        return
+
+    same = lambda a, b: bool(a and b) and _norm(a) == _norm(b)  # noqa: E731
+
+    orient = None
+
+    if same(summary.team_a, link.team1) or same(summary.team_b, link.team2):
+        orient = 0
+    elif same(summary.team_a, link.team2) or same(summary.team_b, link.team1):
+        orient = 1
+    elif (
+        link.score1 is not None
+        and link.score1 != link.score2
+        and summary.points_a is not None
+    ):
+        if (summary.points_a, summary.points_b) == (link.score1, link.score2):
+            orient = 0
+        elif (summary.points_a, summary.points_b) == (
+            link.score2,
+            link.score1,
+        ):
+            orient = 1
+
+    if orient is None:
+        return
+
+    one, two = (
+        (link.team1, link.team2) if orient == 0 else (link.team2, link.team1)
+    )
+    summary.team_a, summary.team_b = one, two
+
+    if link.score1 is not None and link.score2 is not None:
+        a, b = (
+            (link.score1, link.score2)
+            if orient == 0
+            else (link.score2, link.score1)
+        )
+        summary.points_a, summary.points_b = a, b
+
+    for player in summary.players:
+        if player.played and player.side in ("a", "b"):
+            player.team = one if player.side == "a" else two
 
 
 def scan_sheet(
@@ -191,14 +415,12 @@ def scan_sheet(
 
     for tab, rows in tabs:
         stage = QUALIFIERS if is_qualifier_tab(tab) else None
-        staff_columns: set[int] = set()
+        division = division_of_tab(tab)
+        staff_columns = _staff_columns(rows)
+        headers = _match_headers(rows)
 
-        for row in rows:
+        for r, row in enumerate(rows):
             pending: list[tuple[str, int]] = []
-
-            for c, cell in enumerate(row):
-                if _norm(_visible(cell)) in STAFF_HEADERS:
-                    staff_columns.add(c)
 
             for cell in row:
                 for text in cell:
@@ -222,10 +444,18 @@ def scan_sheet(
                 for text in (_visible(cell),)
                 if text
             )
+            table = _table_row(row, r, headers)
 
             for link_stage, match_id in pending:
                 scan.links.append(
-                    SheetLink(tab, link_stage, match_id, texts)
+                    SheetLink(
+                        tab,
+                        link_stage,
+                        match_id,
+                        texts,
+                        division,
+                        *table,
+                    )
                 )
 
     # ---- 2. team list -----------------------------------------------
@@ -254,21 +484,19 @@ def scan_sheet(
             players: list[tuple[int, int, int]] = []
             others: list[tuple[int, int, str]] = []
 
-            filled_counts = [
-                sum(1 for cell in row if _visible(cell)) for row in rows
-            ]
+            filled_counts = [_filled(row) for row in rows]
 
             for r, row in enumerate(rows):
                 # A team heading sits (almost) alone on its row. A row
                 # full of names is a list of players, e.g. a 1v1
                 # tournament's players tab, where the neighbouring
                 # player must not be taken for a team.
-                filled = sum(1 for cell in row if _visible(cell))
+                filled = filled_counts[r]
 
                 for c, cell in enumerate(row):
                     key = _norm(_visible(cell))
 
-                    if not key:
+                    if not key or _LABEL.match(key):
                         continue
 
                     if key in known and _starts_team(filled_counts, r):
@@ -314,14 +542,16 @@ def scan_sheet(
                 if team and _norm(team) in ROMANIA_HEADINGS:
                     scan.romanian_extra.setdefault(_norm(text), text)
 
+            division = division_of_tab(tab)
+            divided = scan.rosters.setdefault(division, {})
+
             for r, c, osu_id in players:
                 team = nearest(r, c)
 
-                if team and osu_id not in scan.roster:
-                    scan.roster[osu_id] = (
-                        names.get(osu_id, str(osu_id)),
-                        team,
-                    )
+                if team and osu_id not in divided:
+                    entry = (names.get(osu_id, str(osu_id)), team)
+                    divided[osu_id] = entry
+                    scan.roster.setdefault(osu_id, entry)
 
     return scan
 

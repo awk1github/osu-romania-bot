@@ -796,6 +796,9 @@ def wiki_embed(page: wiki_data.Wiki) -> discord.Embed:
     if page.host:
         facts.append(f"**Host:** {page.host}")
 
+    if row["division"]:
+        facts.append(f"**Division:** {row['division']}")
+
     format_label = importer.bracket_label(
         row["bracket_type"],
         bool(row["group_stage"]),
@@ -849,6 +852,17 @@ def wiki_embed(page: wiki_data.Wiki) -> discord.Embed:
             value += "\n🇷🇴 " + ", ".join(players)
 
         embed.add_field(name=title, value=value[:1024], inline=True)
+
+    if page.siblings:
+        embed.add_field(
+            name="Other divisions",
+            value="\n".join(
+                f"**{division or name}**"
+                + (f" — 🥇 {winner}" if winner else "")
+                for name, division, winner in page.siblings
+            )[:1024],
+            inline=False,
+        )
 
     if page.stages:
         embed.add_field(
@@ -2236,6 +2250,7 @@ class Tournaments(commands.Cog):
             if summary is None:
                 skipped += 1
             else:
+                sheet.apply_sheet_result(summary, link)
                 summary.mp_id = match_id
                 summaries.append(summary)
                 listed_only += sum(
@@ -2256,49 +2271,119 @@ class Tournaments(commands.Cog):
                 ),
             )
 
-        existing = importer.find_imported(guild.id, name)
+        # Tournaments with divisions (D1 / D2 / D3, Division 1 / 2) become
+        # one tournament per division: each has its own bracket, field,
+        # winner and placements.
+        groups: dict[str | None, list] = {}
 
-        tournament_id = (
-            existing["id"]
-            if existing
-            else importer.create_imported(
-                guild.id,
-                name,
-                sheet_url,
-                interaction.user.id,
+        for summary in summaries:
+            groups.setdefault(summary.division, []).append(summary)
+
+        divided = any(division is not None for division in groups)
+        replaced = None
+
+        if divided:
+            old = importer.find_imported(guild.id, name)
+
+            if old is not None and old["series"] is None:
+                # An earlier import of this sheet that merged the
+                # divisions into one tournament.
+                db.delete_tournament(old["id"])
+                replaced = old["id"]
+
+        results = []
+
+        for division in sorted(groups, key=lambda item: item or ""):
+            full_name = (
+                f"{name} — {division}"
+                if divided and division
+                else name
             )
-        )
+            existing = importer.find_imported(guild.id, full_name)
 
-        stage_counts: dict[str, int] = {}
-
-        for link in links:
-            stage_counts[link.stage] = (
-                stage_counts.get(link.stage, 0) + 1
+            tournament_id = (
+                existing["id"]
+                if existing
+                else importer.create_imported(
+                    guild.id,
+                    full_name,
+                    sheet_url,
+                    interaction.user.id,
+                    series=name if divided else None,
+                    division=division,
+                )
             )
 
-        stats = importer.store_matches(
-            tournament_id,
-            summaries,
-            stage_counts,
-            None,
-            scan.roster,
-            bracket,
-            group_stage,
-        )
+            stage_counts: dict[str, int] = {}
 
-        lines = [
-            f"**{name}** is tournament **#{tournament_id}** "
-            f"({'updated' if existing else 'new'}).",
+            for link in links:
+                if divided and link.division != division:
+                    continue
+
+                stage_counts[link.stage] = (
+                    stage_counts.get(link.stage, 0) + 1
+                )
+
+            stats = importer.store_matches(
+                tournament_id,
+                groups[division],
+                stage_counts,
+                None,
+                scan.roster_for(division) if divided else scan.roster,
+                bracket,
+                group_stage,
+            )
+
+            with db.connect() as connection:
+                winner, runner_up = wiki_data.final_result(
+                    connection,
+                    tournament_id,
+                )
+
+            results.append(
+                (full_name, tournament_id, existing, stats,
+                 stage_counts, winner, runner_up)
+            )
+
+        lines = []
+
+        if replaced is not None:
+            lines.append(
+                f"♻️ The earlier import of **{name}** (#{replaced}) "
+                "mixed the divisions together, so I replaced it with "
+                "one tournament per division."
+            )
+            lines.append("")
+
+        for full_name, tournament_id, existing, stats, _, winner, runner_up in results:
+            lines.append(
+                f"**{full_name}** — #{tournament_id} "
+                f"({'updated' if existing else 'new'}): "
+                f"{stats['matches']} matches "
+                f"({stats['romanian_matches']} with Romanian players), "
+                f"{stats['players']} Romanian player(s)"
+                + (f", field of {stats['teams']}" if stats["teams"] else "")
+                + (
+                    f", 🥇 {winner}"
+                    + (f" over {runner_up}" if runner_up else "")
+                    if winner
+                    else ", no winner found"
+                )
+            )
+
+        total_games = sum(item[3]["games"] for item in results)
+        total_matches = sum(item[3]["matches"] for item in results)
+        listed_total = listed_only
+
+        lines += [
             "",
             f"• Match links in the sheet: **{len(links)}**",
-            f"• Matches saved: **{stats['matches']}** "
-            f"(**{stats['romanian_matches']}** with Romanian players)",
-            f"• Maps stored: **{stats['games']}**",
-            f"• Romanian players found: **{stats['players']}**",
+            f"• Matches saved: **{total_matches}** · maps stored: "
+            f"**{total_games}**",
             f"• Skipped (no finished maps / not osu!standard): "
             f"**{skipped}**",
             f"• Players found in the team list: **{len(scan.roster)}**",
-            f"• Listed for a match without playing: **{listed_only}**",
+            f"• Listed for a match without playing: **{listed_total}**",
         ]
 
         if failed:
@@ -2309,22 +2394,18 @@ class Tournaments(commands.Cog):
                 f"{shown}{more}. Run the import again to retry."
             )
 
-        if stats["teams"]:
+        if any(item[3]["teams_estimated"] for item in results):
             lines.append(
-                f"• Field size: **{stats['teams']}** "
-                + (
-                    "(guessed from the stage names; pick a `bracket` "
-                    "type if this is wrong)"
-                    if stats["teams_estimated"]
-                    else f"({importer.bracket_label(bracket, group_stage)})"
-                )
+                "• Field sizes were guessed from the stage names; pick "
+                "a `bracket` type if one is wrong."
             )
 
-        unknown = {
-            stage: count
-            for stage, count in stage_counts.items()
-            if importer.normalize_stage(stage) is None
-        }
+        unknown: dict[str, int] = {}
+
+        for item in results:
+            for stage, count in item[4].items():
+                if importer.normalize_stage(stage) is None:
+                    unknown[stage] = unknown.get(stage, 0) + count
 
         if unknown:
             shown = ", ".join(
@@ -2337,7 +2418,9 @@ class Tournaments(commands.Cog):
             )
 
         lines.append("")
-        lines.append("Check it with `/tournament history`.")
+        lines.append(
+            "Check it with `/tournament history` or `/tournament-wiki`."
+        )
 
         return EmbedFactory.success("Tournament Imported", "\n".join(lines))
 

@@ -48,6 +48,10 @@ class Wiki:
     matches: int = 0
     maps: int = 0
     updated_by: int | None = None
+    # The other divisions of the same event: (name, division, winner).
+    siblings: list[tuple[str, str | None, str | None]] = field(
+        default_factory=list
+    )
 
 
 # --------------------------------------------------
@@ -197,6 +201,31 @@ def build(row: sqlite3.Row) -> Wiki:
                 (tournament_id,),
             ).fetchall()
         ]
+
+        if row["series"]:
+            for other in connection.execute(
+                """
+                SELECT id, name, division FROM tournaments
+                WHERE guild_id = ? AND series = ? AND id != ?
+                  AND status != 'cancelled'
+                ORDER BY division, id
+                """,
+                (row["guild_id"], row["series"], tournament_id),
+            ).fetchall():
+                other_info = connection.execute(
+                    "SELECT winner FROM tournament_wiki "
+                    "WHERE tournament_id = ?",
+                    (other["id"],),
+                ).fetchone()
+
+                wiki.siblings.append(
+                    (
+                        other["name"],
+                        other["division"],
+                        (other_info["winner"] if other_info else None)
+                        or final_result(connection, other["id"])[0],
+                    )
+                )
 
         counts = connection.execute(
             """

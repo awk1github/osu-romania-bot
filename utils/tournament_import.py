@@ -79,7 +79,8 @@ _STAGE_FIXED = [
     (re.compile(r"grand\s*-?\s*finals?|gf"), "Grand Finals", 90),
     (re.compile(r"finals?"), "Finals", 80),
     (re.compile(r"semi\s*-?\s*finals?|sf"), "Semifinals", 70),
-    (re.compile(r"quarter\s*-?\s*finals?|qf"), "Quarterfinals", 60),
+    # (people misspell it as 'quaterfinals')
+    (re.compile(r"quar?ter\s*-?\s*finals?|qf"), "Quarterfinals", 60),
     (re.compile(r"qualifiers?|quals?"), QUALIFIERS, 10),
     (re.compile(r"group\s*stage|groups?"), "Group Stage", 30),
     (
@@ -201,6 +202,8 @@ class MatchSummary:
     points_b: int | None
     players: list[PlayerRow]
     games: list[GameRow]
+    # Division of the sheet tab the match came from, if it has any.
+    division: str | None = None
 
 
 def _same(left: str, right: str) -> bool:
@@ -739,6 +742,8 @@ def create_imported(
     name: str,
     sheet_url: str,
     created_by: int,
+    series: str | None = None,
+    division: str | None = None,
 ) -> int:
     now = datetime.now(timezone.utc)
 
@@ -763,8 +768,12 @@ def create_imported(
 
     with db.connect() as connection:
         connection.execute(
-            "UPDATE tournaments SET imported = 1 WHERE id = ?",
-            (tournament_id,),
+            """
+            UPDATE tournaments
+            SET imported = 1, series = ?, division = ?
+            WHERE id = ?
+            """,
+            (series, division, tournament_id),
         )
         connection.commit()
 

@@ -161,7 +161,11 @@ CREATE TABLE IF NOT EXISTS tournaments (
     -- Imported tournaments: bracket type key (see BRACKET_TYPES in
     -- utils/tournament_import.py) and whether there was a group stage.
     bracket_type TEXT,
-    group_stage INTEGER NOT NULL DEFAULT 0
+    group_stage INTEGER NOT NULL DEFAULT 0,
+    -- Imported tournaments with divisions: one tournament per division,
+    -- sharing the series name (the name without the division).
+    series TEXT,
+    division TEXT
 );
 
 -- A tournament can be announced in several channels (one per rank
