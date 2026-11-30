@@ -173,8 +173,13 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
         status: str,
         submission: sqlite3.Row | None = None,
         team_size: int | None = None,
+        prize_pool: str | None = None,
+        bracket_size: int | None = None,
     ) -> None:
         super().__init__()
+
+        self.prize_pool = (prize_pool or "").strip()[:300] or None
+        self.bracket_size = bracket_size
 
         self.cog = cog
         self.beginner_friendly = beginner_friendly
@@ -392,9 +397,17 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
 
         details = {"discord_url": discord_url}
 
+        if self.prize_pool:
+            details["prize_pool"] = self.prize_pool
+
+        if self.bracket_size:
+            importer.set_bracket(tournament_id, self.bracket_size)
+
         if self.submission_id is not None:
             suggestion = submit.get_submission(self.submission_id)
-            details["prize_pool"] = suggestion["prize_pool"]
+            details["prize_pool"] = (
+                suggestion["prize_pool"] or details.get("prize_pool")
+            )
 
             if suggestion["bracket_size"] and suggestion[
                 "bracket_size"
@@ -2656,6 +2669,8 @@ class Tournaments(commands.Cog):
             "Players in a team, if different from the format "
             "(a 4v4 tournament can have teams of 8)."
         ),
+        prize_pool="What can be won.",
+        bracket_size="Players or teams in the bracket, e.g. 32.",
     )
     @app_commands.choices(
         status=[
@@ -2676,6 +2691,8 @@ class Tournaments(commands.Cog):
         start: str | None = None,
         status: str = "registration",
         team_size: int | None = None,
+        prize_pool: str | None = None,
+        bracket_size: int | None = None,
     ) -> None:
         member = interaction.user
 
@@ -2708,6 +2725,16 @@ class Tournaments(commands.Cog):
                     ephemeral=True,
                 )
                 return
+
+        if bracket_size is not None and not 2 <= bracket_size <= 256:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Invalid Bracket Size",
+                    "`bracket_size` must be between 2 and 256.",
+                ),
+                ephemeral=True,
+            )
+            return
 
         start_date = None
 
@@ -2748,6 +2775,8 @@ class Tournaments(commands.Cog):
                 start_date=start_date,
                 status=status,
                 team_size=team_size,
+                prize_pool=prize_pool,
+                bracket_size=bracket_size,
             )
         )
 
