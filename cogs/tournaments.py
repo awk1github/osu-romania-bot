@@ -979,6 +979,33 @@ def wiki_index_embed(
 
 
 
+async def resolve_romanian_names(
+    names: list[str],
+) -> dict[str, tuple[int, str]]:
+    """
+    Look up players a sheet lists under a Romanian team and keep the
+    ones that really are Romanian: normalised name -> (osu id, name).
+    """
+
+    found: dict[str, tuple[int, str]] = {}
+
+    for name in names[:importer.MAX_NAME_LOOKUPS]:
+        user = await OsuAPI.get_user(name)
+
+        if user and (
+            user.get("country_code")
+            or (user.get("country") or {}).get("code")
+        ) == importer.HOME_COUNTRY:
+            found[db.normalize_name(name)] = (
+                int(user["id"]),
+                str(user.get("username") or name),
+            )
+
+        await asyncio.sleep(0.3)
+
+    return found
+
+
 class TournamentPicker(discord.ui.Select):
     def __init__(self, profile: stats.Profile):
         self.profile = profile
@@ -2148,6 +2175,7 @@ class Tournaments(commands.Cog):
             api_key,
             known_names,
             id_names,
+            resolve_romanian_names,
         )
         links = scan.links
 

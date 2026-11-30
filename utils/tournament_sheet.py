@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -60,6 +60,12 @@ STAFF_HEADERS = {
     "commentator", "commentators", "caster", "casters", "stream",
 }
 COLUMN_COST = 3
+
+# Team headings that mean "all of these players are Romanian", as in a
+# national team tournament. Their players are found by name even when
+# the bot does not know them yet.
+ROMANIA_HEADINGS = {"romania", "românia", "romanian", "romanian team"}
+MAX_EXTRA_NAME = 25
 
 _URL = re.compile(r"https?://|osu\.ppy\.sh", re.IGNORECASE)
 
@@ -126,6 +132,9 @@ class SheetScan:
     # named like a team (a user called "Romania"), so these are never
     # read as that player.
     team_names: set[str] = field(default_factory=set)
+    # Players listed under a Romanian team heading whom the bot does
+    # not know yet: normalised name -> name as written.
+    romanian_extra: dict[str, str] = field(default_factory=dict)
 
     def listed_for(
         self,
@@ -243,6 +252,7 @@ def scan_sheet(
 
             teams: list[tuple[int, int, str]] = []
             players: list[tuple[int, int, int]] = []
+            others: list[tuple[int, int, str]] = []
 
             filled_counts = [
                 sum(1 for cell in row if _visible(cell)) for row in rows
@@ -276,8 +286,15 @@ def scan_sheet(
                         # match row (it may have been knocked out
                         # before the bracket).
                         teams.append((r, c, _visible(cell)))
+                    elif (
+                        len(key) <= MAX_EXTRA_NAME
+                        and "," not in key
+                        and key not in candidates
+                        and _looks_like_team(key)
+                    ):
+                        others.append((r, c, _visible(cell)))
 
-            for r, c, osu_id in players:
+            def nearest(r: int, c: int) -> str | None:
                 best = None
 
                 for tr, tc, team in teams:
@@ -289,10 +306,21 @@ def scan_sheet(
                     if best is None or cost < best[0]:
                         best = (cost, team)
 
-                if best and osu_id not in scan.roster:
+                return best[1] if best else None
+
+            for r, c, text in others:
+                team = nearest(r, c)
+
+                if team and _norm(team) in ROMANIA_HEADINGS:
+                    scan.romanian_extra.setdefault(_norm(text), text)
+
+            for r, c, osu_id in players:
+                team = nearest(r, c)
+
+                if team and osu_id not in scan.roster:
                     scan.roster[osu_id] = (
                         names.get(osu_id, str(osu_id)),
-                        best[1],
+                        team,
                     )
 
     return scan
@@ -333,13 +361,24 @@ def rows_from_grid(payload: dict[str, Any]) -> list[tuple[str, list[Row]]]:
     return tabs
 
 
+Resolver = Callable[[list[str]], Awaitable[dict[str, tuple[int, str]]]]
+
+
 async def read_sheet(
     sheet_id: str,
     api_key: str,
     known: dict[str, int] | None = None,
     names: dict[int, str] | None = None,
+    resolve: Resolver | None = None,
 ) -> tuple[str, SheetScan]:
-    """Download a public sheet and scan it."""
+    """
+    Download a public sheet and scan it.
+
+    Players listed under a Romanian team heading that the bot does not
+    know are handed to `resolve` (names -> {normalised name: (osu id,
+    username)} for those that are Romanian), then the sheet is scanned
+    again with them known.
+    """
 
     url = f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}"
     params = {
@@ -377,5 +416,19 @@ async def read_sheet(
         ) from error
 
     title = (payload.get("properties") or {}).get("title", "Imported")
+    tabs = rows_from_grid(payload)
+    known = dict(known or {})
+    names = dict(names or {})
+    scan = scan_sheet(tabs, known, names)
 
-    return title, scan_sheet(rows_from_grid(payload), known, names)
+    if resolve and scan.romanian_extra:
+        found = await resolve(list(scan.romanian_extra.values()))
+
+        for key, (osu_id, username) in found.items():
+            known[key] = osu_id
+            names[osu_id] = username
+
+        if found:
+            scan = scan_sheet(tabs, known, names)
+
+    return title, scan

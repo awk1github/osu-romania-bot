@@ -31,6 +31,8 @@ HOME_COUNTRY = "RO"
 
 # Safety limits for one import.
 MAX_MATCHES = 400
+# Players looked up by name per import (sheets of national teams).
+MAX_NAME_LOOKUPS = 60
 MAX_EVENT_PAGES = 30
 
 TITLE_TEAMS = re.compile(
