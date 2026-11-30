@@ -264,3 +264,63 @@ def ratings() -> Ratings:
 
 def player_rating(osu_id: int) -> Rating | None:
     return ratings().get(osu_id)
+
+
+# --------------------------------------------------
+# LEADERBOARD
+# --------------------------------------------------
+
+# Scores needed to appear on the leaderboard at all.
+LEADERBOARD_MIN_SCORES = 5
+
+HOME_COUNTRY = "RO"
+
+
+def rating_text(rating: Rating) -> str:
+    """'1034*' for a provisional rating (still subject to change)."""
+
+    return f"{rating.rating}{'*' if rating.provisional else ''}"
+
+
+def romanian_names() -> dict[int, str]:
+    """osu id -> username of every Romanian player the bot knows."""
+
+    with db.connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT osu_id, osu_username FROM tournament_match_players
+            WHERE country_code = ?
+            UNION
+            SELECT osu_id, osu_username FROM osu_accounts
+            UNION
+            SELECT osu_id, osu_username FROM osu_counties
+            """,
+            (HOME_COUNTRY,),
+        ).fetchall()
+
+    names: dict[int, str] = {}
+
+    for row in rows:
+        names.setdefault(row["osu_id"], row["osu_username"])
+
+    return names
+
+
+def leaderboard() -> list[tuple[int, str, Rating]]:
+    """(place, username, rating) of Romanian players, best first."""
+
+    everyone = ratings()
+    rows = []
+
+    for osu_id, username in romanian_names().items():
+        rating = everyone.get(osu_id)
+
+        if rating and rating.scores >= LEADERBOARD_MIN_SCORES:
+            rows.append((username, rating))
+
+    rows.sort(key=lambda item: (-item[1].rating, -item[1].scores))
+
+    return [
+        (place, username, rating)
+        for place, (username, rating) in enumerate(rows, start=1)
+    ]

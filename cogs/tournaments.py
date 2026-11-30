@@ -1137,6 +1137,63 @@ class ProfileView(discord.ui.View):
 # COG
 # --------------------------------------------------
 
+class LeaderboardView(discord.ui.View):
+    """Pages of the skill leaderboard."""
+
+    PER_PAGE = 15
+
+    def __init__(self, rows, owner_id: int) -> None:
+        super().__init__(timeout=300)
+        self.rows = rows
+        self.owner_id = owner_id
+        self.page = 0
+        self._sync()
+
+    @property
+    def pages(self) -> int:
+        return max(1, -(-len(self.rows) // self.PER_PAGE))
+
+    def _sync(self) -> None:
+        self.previous.disabled = self.page <= 0
+        self.next.disabled = self.page >= self.pages - 1
+
+    def embed(self) -> discord.Embed:
+        start = self.page * self.PER_PAGE
+        lines = [
+            f"`{place:>3}.` **{name}** — {skill.rating_text(rating)} "
+            f"· {rating.tier}"
+            for place, name, rating in self.rows[start : start + self.PER_PAGE]
+        ]
+        lines += [
+            "",
+            "\\* An estimate that can still change a lot (under "
+            f"{skill.PROVISIONAL_BELOW} scores).",
+        ]
+
+        embed = EmbedFactory.info("Skill Leaderboard", "\n".join(lines))
+        embed.set_footer(
+            text=f"Page {self.page + 1}/{self.pages} · "
+            f"{len(self.rows)} players"
+        )
+
+        return embed
+
+    async def _turn(self, interaction: discord.Interaction, step: int):
+        self.page = min(max(self.page + step, 0), self.pages - 1)
+        self._sync()
+        await interaction.response.edit_message(
+            embed=self.embed(), view=self
+        )
+
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary)
+    async def previous(self, interaction, button) -> None:
+        await self._turn(interaction, -1)
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary)
+    async def next(self, interaction, button) -> None:
+        await self._turn(interaction, 1)
+
+
 class Tournaments(commands.Cog):
     tournament = app_commands.Group(
         name="tournament",
@@ -3132,15 +3189,16 @@ class Tournaments(commands.Cog):
 
         lines = [
             f"# {rating.tier}",
-            f"Rating **{rating.rating}** · average player "
+            f"Rating **{skill.rating_text(rating)}** · average player "
             f"**{skill.CENTER}** · based on **{rating.scores}** scores.",
         ]
 
         if rating.provisional:
             lines.append(
-                f"Unranked until **{skill.PROVISIONAL_BELOW}** scores: "
-                "the rating stays near the average until there is "
-                "more data."
+                f"\\* An estimate: players are Unranked until "
+                f"**{skill.PROVISIONAL_BELOW}** scores, and the rating "
+                "stays near the average and can change a lot until "
+                "there is more data."
             )
 
         mods = sorted(
@@ -3164,6 +3222,31 @@ class Tournaments(commands.Cog):
 
         embed = EmbedFactory.info(f"Skill Rating — {username}", "\n".join(lines))
         await interaction.followup.send(embed=embed)
+
+    @app_commands.command(
+        name="tournament-leaderboard",
+        description="Romanian players ranked by tournament skill rating.",
+    )
+    async def tournament_leaderboard(
+        self,
+        interaction: discord.Interaction,
+    ) -> None:
+        await interaction.response.defer()
+
+        rows = await asyncio.to_thread(skill.leaderboard)
+
+        if not rows:
+            await interaction.followup.send(
+                embed=EmbedFactory.info(
+                    "Leaderboard",
+                    "Nobody has enough tournament scores yet "
+                    f"(at least {skill.LEADERBOARD_MIN_SCORES}).",
+                )
+            )
+            return
+
+        view = LeaderboardView(rows, interaction.user.id)
+        await interaction.followup.send(embed=view.embed(), view=view)
 
     # --------------------------------------------------
     # WIKI
