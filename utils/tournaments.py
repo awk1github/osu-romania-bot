@@ -200,6 +200,20 @@ def ensure_tables() -> None:
         )
         _add_missing_columns(
             connection,
+            "tournaments",
+            {"prize_pool": "TEXT", "discord_url": "TEXT"},
+        )
+        _add_missing_columns(
+            connection,
+            "tournament_submissions",
+            {
+                "prize_pool": "TEXT",
+                "discord_url": "TEXT",
+                "bracket_size": "TEXT",
+            },
+        )
+        _add_missing_columns(
+            connection,
             "tournament_brackets",
             {
                 "hub_channel_id": "INTEGER",
@@ -1601,3 +1615,60 @@ def format_rank_range(
         return f"Top {rank_max:,}"
 
     return f"#{rank_min:,} – #{rank_max:,}"
+
+
+# --------------------------------------------------
+# DISCORD LINK, PRIZE POOL
+# --------------------------------------------------
+
+_DISCORD_LINK = re.compile(
+    r"https?://(?:www\.)?(?:discord\.gg|discord(?:app)?\.com/invite)/\S+",
+    re.IGNORECASE,
+)
+
+
+def split_discord(text: str) -> tuple[str | None, str]:
+    """(first Discord invite in `text`, the text without Discord invites)."""
+
+    found = _DISCORD_LINK.search(text or "")
+
+    if not found:
+        return None, text or ""
+
+    return (
+        found.group(0).strip("<>"),
+        _DISCORD_LINK.sub(" ", text),
+    )
+
+
+def set_details(
+    tournament_id: int,
+    *,
+    prize_pool: str | None = None,
+    discord_url: str | None = None,
+    clear_prize: bool = False,
+    clear_discord: bool = False,
+) -> list[str]:
+    """Set the prize pool / Discord link. Returns what changed."""
+
+    sets, params, changes = [], [], []
+
+    if prize_pool is not None or clear_prize:
+        sets.append("prize_pool = ?")
+        params.append(None if clear_prize else prize_pool.strip()[:300])
+        changes.append("prize pool " + ("cleared" if clear_prize else "updated"))
+
+    if discord_url is not None or clear_discord:
+        sets.append("discord_url = ?")
+        params.append(None if clear_discord else discord_url.strip())
+        changes.append("Discord link " + ("cleared" if clear_discord else "updated"))
+
+    if sets:
+        with connect() as connection:
+            connection.execute(
+                f"UPDATE tournaments SET {', '.join(sets)} WHERE id = ?",
+                (*params, tournament_id),
+            )
+            connection.commit()
+
+    return changes

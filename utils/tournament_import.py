@@ -844,6 +844,19 @@ def bracket_label(key: str | None, group_stage: bool = False) -> str | None:
     return f"{label} + group stage" if group_stage else label
 
 
+def set_bracket(tournament_id: int, size: int) -> None:
+    """Set the bracket from its size: RO16/32/64/128 and the field size."""
+
+    key = f"ro{size}" if f"ro{size}" in BRACKET_TYPES else None
+
+    with db.connect() as connection:
+        connection.execute(
+            "UPDATE tournaments SET bracket_type = ?, teams = ? WHERE id = ?",
+            (key, size, tournament_id),
+        )
+        connection.commit()
+
+
 def estimate_teams(stage_counts: dict[str, int]) -> int | None:
     """
     Size of the main bracket, from the stage names in the sheet:

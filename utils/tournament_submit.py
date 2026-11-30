@@ -40,6 +40,8 @@ class ForumInfo:
     rank_text: str | None = None
     team_size: int | None = None
     format_text: str | None = None
+    prize_pool: str | None = None
+    bracket_size: int | None = None
     links: list[str] = field(default_factory=list)
     text: str = ""
 
@@ -169,6 +171,78 @@ def team_size(*texts: str) -> tuple[int, str] | None:
     return None
 
 
+def prize_pool(text: str) -> str | None:
+    """What the post says under 'Prize pool' / 'Prizes', shortened."""
+
+    lines = [line.strip() for line in (text or "").splitlines()]
+
+    for index, line in enumerate(lines):
+        match = re.search(
+            r"^\W*(?:total\s+)?prize(?:s|\s*pool)?\b[\s:\-–—]*(.*)",
+            line,
+            re.IGNORECASE,
+        )
+
+        if not match:
+            continue
+
+        found = match.group(1).strip(" :-–—")
+
+        # "Prize pool" as a heading: the prizes are on the next lines.
+        if len(found) < 3:
+            parts = []
+
+            for following in lines[index + 1 : index + 8]:
+                following = following.strip(" -–—*•")
+
+                if not following:
+                    if parts:
+                        break
+
+                    continue
+
+                parts.append(following)
+
+            found = "; ".join(parts[:5])
+
+        # A sentence about prizes, not the prizes.
+        if re.match(r"(?:will|are|is|may|can)\b", found, re.IGNORECASE):
+            continue
+
+        found = re.sub(r"\s+", " ", found).strip()
+
+        if len(found) >= 3:
+            return found[:300]
+
+    return None
+
+
+def bracket_size(*texts: str) -> int | None:
+    """Number of players/teams in the bracket, from 'RO32', 'bracket size 64'."""
+
+    for text in texts:
+        if not text:
+            continue
+
+        match = (
+            re.search(r"\bRO\s?(\d{1,3})\b", text, re.IGNORECASE)
+            or re.search(
+                r"bracket\s*size\W{0,6}(\d{1,3})\b", text, re.IGNORECASE
+            )
+            or re.search(
+                r"\b(\d{1,3})\s*[- ]?(?:man|player|team)s?\s+"
+                r"(?:double|single)?\s*(?:elimination|bracket)",
+                text,
+                re.IGNORECASE,
+            )
+        )
+
+        if match and 4 <= int(match.group(1)) <= 256:
+            return int(match.group(1))
+
+    return None
+
+
 # --------------------------------------------------
 # THE FORUM TOPIC
 # --------------------------------------------------
@@ -215,6 +289,8 @@ def parse_topic(data: Any, fallback_id: int = 0) -> ForumInfo | None:
         rank_text=rank_text(title, text),
         team_size=size[0] if size else None,
         format_text=size[1] if size else None,
+        prize_pool=prize_pool(text),
+        bracket_size=bracket_size(title, text),
         links=links,
         text=text,
     )
@@ -333,6 +409,9 @@ def create_submission(
     rank_max: int | None,
     deadline: str | None,
     status: str,
+    discord_url: str | None = None,
+    prize_pool: str | None = None,
+    bracket_size: str | None = None,
 ) -> int:
     with db.connect() as connection:
         cursor = connection.execute(
@@ -340,13 +419,13 @@ def create_submission(
             INSERT INTO tournament_submissions (
                 guild_id, submitted_by, topic_id, forum_url, sheet_url,
                 signup_url, name, format, rank_min, rank_max, deadline,
-                status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                status, discord_url, prize_pool, bracket_size
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 guild_id, user_id, topic, forum_url, sheet_url,
                 signup_url, name, format_text, rank_min, rank_max,
-                deadline, status,
+                deadline, status, discord_url, prize_pool, bracket_size,
             ),
         )
         connection.commit()

@@ -318,6 +318,9 @@ CREATE TABLE IF NOT EXISTS tournament_submissions (
     rank_min INTEGER,
     rank_max INTEGER,
     deadline TEXT,
+    prize_pool TEXT,
+    discord_url TEXT,
+    bracket_size TEXT,
     -- 'registration', 'ongoing' or 'finished'
     status TEXT NOT NULL DEFAULT 'registration',
     -- 'pending', 'approved' or 'rejected'

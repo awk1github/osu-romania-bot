@@ -1,6 +1,7 @@
 import asyncio
 import io
 import os
+import re
 import sqlite3
 from datetime import datetime, timezone
 
@@ -13,6 +14,7 @@ from utils import tournaments as db
 from utils.embeds import EmbedFactory
 from utils.osu_api import OsuAPI
 from utils.tournament_embed import (
+    bracket_size_text,
     build_hub_embed,
     build_tournament_embed,
     discord_timestamp,
@@ -153,7 +155,7 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
     )
 
     links_input = discord.ui.TextInput(
-        label="Links (forum, Google Sheet, signup)",
+        label="Links (forum, Main Sheet, Discord, signup)",
         placeholder=(
             "Paste one link per line. I sort them automatically."
         ),
@@ -188,6 +190,7 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
                 for value in (
                     submission["forum_url"],
                     submission["sheet_url"],
+                    submission["discord_url"],
                     submission["signup_url"],
                 )
                 if value
@@ -227,8 +230,11 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
             rank_min, rank_max = db.parse_rank_range(
                 self.rank_input.value
             )
-            forum_url, sheet_url, signup_url = db.classify_links(
+            discord_url, link_text = db.split_discord(
                 self.links_input.value or ""
+            )
+            forum_url, sheet_url, signup_url = db.classify_links(
+                link_text
             )
 
             now = datetime.now(timezone.utc)
@@ -372,6 +378,22 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
                 status=self.status,
             )
         )
+
+        details = {"discord_url": discord_url}
+
+        if self.submission_id is not None:
+            suggestion = submit.get_submission(self.submission_id)
+            details["prize_pool"] = suggestion["prize_pool"]
+
+            if suggestion["bracket_size"] and suggestion[
+                "bracket_size"
+            ].isdigit():
+                importer.set_bracket(
+                    tournament_id,
+                    int(suggestion["bracket_size"]),
+                )
+
+        db.set_details(tournament_id, **details)
 
         row = db.get_tournament(tournament_id, guild.id)
         embed = build_tournament_embed(row)
@@ -858,27 +880,32 @@ def wiki_embed(page: wiki_data.Wiki) -> discord.Embed:
     if row["division"]:
         facts.append(f"**Division:** {row['division']}")
 
+    if not row["imported"]:
+        facts.append(f"**Format:** {row['format']}")
+        facts.append(f"**Team size:** {row['team_size']}")
+
+    bracket = bracket_size_text(row)
     format_label = importer.bracket_label(
         row["bracket_type"],
         bool(row["group_stage"]),
     )
 
-    if format_label:
-        facts.append(f"**Format:** {format_label}")
-    elif not row["imported"]:
-        facts.append(f"**Format:** {row['format']}")
+    if bracket and row["group_stage"] and format_label:
+        bracket = f"{bracket} + group stage"
 
-    if not row["imported"] and row["team_size"] > 1:
-        facts.append(f"**Team size:** {row['team_size']}")
+    if bracket:
+        facts.append(f"**Bracket size:** {bracket}")
 
-    if row["teams"]:
-        facts.append(f"**Field size:** {row['teams']}")
-
-    if not row["imported"]:
+    if not row["imported"] or (
+        row["rank_min"] is not None or row["rank_max"] is not None
+    ):
         facts.append(
             "**Rank range:** "
             + db.format_rank_range(row["rank_min"], row["rank_max"])
         )
+
+    if row["prize_pool"]:
+        facts.append(f"**Prize pool:** {row['prize_pool']}")
 
     when = row["start_date"] or row["registration_deadline"]
 
@@ -990,7 +1017,8 @@ def wiki_embed(page: wiki_data.Wiki) -> discord.Embed:
 
     for label, url in (
         ("Forum post", row["forum_url"]),
-        ("Sheet", row["sheet_url"]),
+        ("Main Sheet", row["sheet_url"]),
+        ("Discord", row["discord_url"]),
         ("Sign-up", row["signup_url"]),
     ):
         if url:
@@ -1497,16 +1525,35 @@ def submission_embed(
         title=f"Suggested tournament: {row['name']}",
         color=colors.get(row["state"], discord.Color.blue()),
     )
+    has_rank = row["rank_min"] is not None or row["rank_max"] is not None
+    size = None
+
+    if row["format"]:
+        match = re.search(r"(\d+)\s*v", row["format"], re.IGNORECASE)
+        size = match.group(1) if match else None
+
+    embed.add_field(name="Name", value=row["name"], inline=False)
+    embed.add_field(
+        name="Rank range",
+        value=(
+            db.format_rank_range(row["rank_min"], row["rank_max"])
+            if has_rank
+            else "any / not found"
+        ),
+    )
+    embed.add_field(name="Format", value=row["format"] or "not found")
+    embed.add_field(name="Team size", value=size or "not found")
+    embed.add_field(
+        name="Bracket size",
+        value=row["bracket_size"] or "not found",
+    )
+    embed.add_field(
+        name="Prize pool",
+        value=row["prize_pool"] or "not found",
+    )
     embed.add_field(
         name="Status",
         value=STATUS_NAMES.get(row["status"], row["status"]),
-    )
-    embed.add_field(name="Format", value=row["format"] or "not found")
-    embed.add_field(
-        name="Rank range",
-        value=submit_rank_text(row) if (
-            row["rank_min"] is not None or row["rank_max"] is not None
-        ) else "any / not found",
     )
 
     if row["deadline"]:
@@ -1515,10 +1562,13 @@ def submission_embed(
     links = [f"[Forum post]({row['forum_url']})"]
 
     if row["sheet_url"]:
-        links.append(f"[Sheet]({row['sheet_url']})")
+        links.append(f"[Main Sheet]({row['sheet_url']})")
+
+    if row["discord_url"]:
+        links.append(f"[Discord]({row['discord_url']})")
 
     if row["signup_url"]:
-        links.append(f"[Signup / Discord]({row['signup_url']})")
+        links.append(f"[Sign up]({row['signup_url']})")
 
     embed.add_field(name="Links", value=" · ".join(links), inline=False)
     embed.add_field(
@@ -3884,7 +3934,12 @@ class Tournaments(commands.Cog):
             topic=topic,
             forum_url=f"https://osu.ppy.sh/community/forums/topics/{topic}",
             sheet_url=sheet_found,
-            signup_url=signup_found or discord_link,
+            signup_url=signup_found,
+            discord_url=discord_link,
+            prize_pool=info.prize_pool,
+            bracket_size=(
+                str(info.bracket_size) if info.bracket_size else None
+            ),
             name=info.name[:100],
             format_text=info.format_text,
             rank_min=rank_min,
@@ -4214,6 +4269,8 @@ class Tournaments(commands.Cog):
         winner="Winner, if the bot cannot work it out (use - to clear).",
         runner_up="Runner-up (use - to clear).",
         teams="Number of teams or players.",
+        prize_pool="Prize pool (use - to clear).",
+        discord_link="Discord server invite (use - to clear).",
         bracket="Bracket type.",
         group_stage="There was a group stage.",
         link_label="Name of a link to add, e.g. Stream VOD.",
@@ -4236,6 +4293,8 @@ class Tournaments(commands.Cog):
         winner: str | None = None,
         runner_up: str | None = None,
         teams: int | None = None,
+        prize_pool: str | None = None,
+        discord_link: str | None = None,
         bracket: str | None = None,
         group_stage: bool | None = None,
         link_label: str | None = None,
@@ -4312,12 +4371,37 @@ class Tournaments(commands.Cog):
             )
             return
 
+        if discord_link and discord_link.strip() != "-" and not (
+            db.split_discord(discord_link)[0]
+        ):
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Invalid Link",
+                    "That is not a Discord invite "
+                    "(`https://discord.gg/...`).",
+                ),
+                ephemeral=True,
+            )
+            return
+
         changes = wiki_data.edit_facts(
             tournament,
             name=name,
             teams=teams,
             bracket_type=bracket,
             group_stage=group_stage,
+        )
+        changes += db.set_details(
+            tournament,
+            prize_pool=(
+                prize_pool if prize_pool and prize_pool.strip() != "-"
+                else None
+            ),
+            clear_prize=bool(prize_pool) and prize_pool.strip() == "-",
+            discord_url=(
+                db.split_discord(discord_link)[0] if discord_link else None
+            ),
+            clear_discord=bool(discord_link) and discord_link.strip() == "-",
         )
         changes += wiki_data.edit(
             tournament,
