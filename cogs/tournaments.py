@@ -3723,10 +3723,10 @@ class Tournaments(commands.Cog):
 
     @tournament.command(
         name="review-setup",
-        description="Choose where suggested tournaments are reviewed.",
+        description="Choose the queue channel for suggested tournaments.",
     )
     @app_commands.describe(
-        channel="Staff channel where suggestions are posted.",
+        channel="Queue channel: suggestions wait here until staff decide.",
         ping_role="Role to ping for each new suggestion (optional).",
     )
     @app_commands.default_permissions(administrator=True)
@@ -3793,6 +3793,13 @@ class Tournaments(commands.Cog):
             "Registration deadline, DD.MM.YYYY HH:MM Romania time "
             "(if the post does not make it clear)."
         ),
+        name="Optional: the tournament's name (else read from the post).",
+        rank_range="Optional: e.g. 1000-9999, 4 digit, 10000+ or any.",
+        format="Optional: e.g. 1v1 double elimination, 2v2.",
+        bracket_size="Optional: players/teams in the bracket, e.g. 32.",
+        prize_pool="Optional: what can be won.",
+        discord_link="Optional: the tournament's Discord server invite.",
+        signup_link="Optional: where to sign up, if not the forum post.",
     )
     @app_commands.choices(
         status=[
@@ -3807,6 +3814,13 @@ class Tournaments(commands.Cog):
         sheet_link: str | None = None,
         status: str = "registration",
         deadline: str | None = None,
+        name: str | None = None,
+        rank_range: str | None = None,
+        format: str | None = None,
+        bracket_size: int | None = None,
+        prize_pool: str | None = None,
+        discord_link: str | None = None,
+        signup_link: str | None = None,
     ) -> None:
         guild, member = interaction.guild, interaction.user
 
@@ -3894,7 +3908,7 @@ class Tournaments(commands.Cog):
             return
 
         try:
-            sheet_found, discord_link, signup_found = submit.sort_links(
+            sheet_found, discord_found, signup_found = submit.sort_links(
                 info.links
             )
 
@@ -3909,12 +3923,58 @@ class Tournaments(commands.Cog):
                 sheet_found = sheet_given
 
             rank_min = rank_max = None
+            rank_source = (rank_range or "").strip()
 
-            if info.rank_text:
+            if rank_source:
+                try:
+                    rank_min, rank_max = db.parse_rank_range(rank_source)
+                except db.TournamentInputError:
+                    # "4 digit", "#1000 - #9999" and the like.
+                    guessed = submit.rank_text(rank_source)
+
+                    if guessed is None:
+                        raise
+
+                    rank_min, rank_max = db.parse_rank_range(guessed)
+            elif info.rank_text:
                 rank_min, rank_max = db.parse_rank_range(info.rank_text)
+
+            format_text = info.format_text
+
+            if format and format.strip():
+                format_text, _ = db.parse_format(format)
 
             if deadline:
                 db.parse_local_datetime(deadline)
+
+            if discord_link:
+                discord_given = db.split_discord(discord_link)[0]
+
+                if discord_given is None:
+                    raise db.TournamentInputError(
+                        "`discord_link` must be a Discord invite "
+                        "(`https://discord.gg/...`)."
+                    )
+
+                discord_link = discord_given
+
+            if signup_link and not signup_link.strip().lower().startswith(
+                ("http://", "https://")
+            ):
+                raise db.TournamentInputError(
+                    "`signup_link` must start with `http://` or "
+                    "`https://`."
+                )
+
+            if bracket_size is not None and not 2 <= bracket_size <= 256:
+                raise db.TournamentInputError(
+                    "`bracket_size` must be between 2 and 256."
+                )
+
+            if name is not None and not 3 <= len(name.strip()) <= 100:
+                raise db.TournamentInputError(
+                    "`name` must be 3 to 100 characters."
+                )
         except db.TournamentInputError as error:
             await refuse("Check Your Input", str(error))
             return
@@ -3934,14 +3994,18 @@ class Tournaments(commands.Cog):
             topic=topic,
             forum_url=f"https://osu.ppy.sh/community/forums/topics/{topic}",
             sheet_url=sheet_found,
-            signup_url=signup_found,
-            discord_url=discord_link,
-            prize_pool=info.prize_pool,
+            signup_url=(signup_link or "").strip() or signup_found,
+            discord_url=discord_link or discord_found,
+            prize_pool=(prize_pool or "").strip()[:300] or info.prize_pool,
             bracket_size=(
-                str(info.bracket_size) if info.bracket_size else None
+                str(bracket_size)
+                if bracket_size
+                else (
+                    str(info.bracket_size) if info.bracket_size else None
+                )
             ),
-            name=info.name[:100],
-            format_text=info.format_text,
+            name=(name or "").strip() or info.name[:100],
+            format_text=format_text,
             rank_min=rank_min,
             rank_max=rank_max,
             deadline=(deadline or "").strip() or None,
@@ -3982,8 +4046,9 @@ class Tournaments(commands.Cog):
         await interaction.followup.send(
             embed=EmbedFactory.success(
                 "Suggestion Sent",
-                f"**{info.name}** is waiting for staff to approve it. "
-                "I will message you when they decide.",
+                f"**{row['name']}** is in the queue "
+                f"(**{submit.pending_count(guild.id)}** waiting). "
+                "I will message you when staff decide.",
             ),
             ephemeral=True,
         )
@@ -3998,7 +4063,10 @@ class Tournaments(commands.Cog):
         tournament_id: int | None = None,
         reason: str | None = None,
     ) -> None:
-        """Close a suggestion: update its review post and tell the author."""
+        """
+        Close a suggestion: take it out of the queue (its post is
+        deleted) and tell the author.
+        """
 
         if not submit.decide(
             submission_id, state, decider.id, tournament_id, reason
@@ -4006,15 +4074,6 @@ class Tournaments(commands.Cog):
             return
 
         row = submit.get_submission(submission_id)
-
-        note = (
-            f"Approved by {decider.mention}"
-            + (f" as tournament **#{tournament_id}**." if tournament_id else ".")
-            if state == "approved"
-            else f"Rejected by {decider.mention}."
-            + (f"\n{reason}" if reason else "")
-        )
-
         channel = guild.get_channel(row["review_channel_id"] or 0)
 
         if isinstance(channel, discord.TextChannel) and row[
@@ -4024,29 +4083,41 @@ class Tournaments(commands.Cog):
                 message = await channel.fetch_message(
                     row["review_message_id"]
                 )
-                await message.edit(
-                    content=None,
-                    embed=submission_embed(row, note=note),
-                    view=None,
-                )
+                await message.delete()
             except discord.HTTPException:
                 pass
 
+        text = (
+            f"Your suggestion **{row['name']}** was approved and is "
+            "now in the tournament list. Thank you!"
+            if state == "approved"
+            else f"Your suggestion **{row['name']}** was not added."
+            + (f"\nReason: {reason}" if reason else "")
+        )
         author = guild.get_member(row["submitted_by"])
 
-        if author is not None:
-            text = (
-                f"Your suggestion **{row['name']}** was approved and is "
-                "now in the tournament list. Thank you!"
-                if state == "approved"
-                else f"Your suggestion **{row['name']}** was not added."
-                + (f"\nReason: {reason}" if reason else "")
-            )
+        delivered = False
 
+        if author is not None:
             try:
                 await author.send(text)
+                delivered = True
             except discord.HTTPException:
                 pass
+
+        if not delivered:
+            # DMs closed: say it in the channel for a few minutes.
+            if isinstance(channel, discord.TextChannel):
+                try:
+                    await channel.send(
+                        f"<@{row['submitted_by']}> {text}",
+                        delete_after=300,
+                        allowed_mentions=discord.AllowedMentions(
+                            users=[discord.Object(row["submitted_by"])]
+                        ),
+                    )
+                except discord.HTTPException:
+                    pass
 
     # --------------------------------------------------
     # PROFILE

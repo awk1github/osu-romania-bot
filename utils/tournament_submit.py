@@ -381,6 +381,15 @@ def pending_for(guild_id: int, user_id: int) -> int:
         ).fetchone()[0]
 
 
+def pending_count(guild_id: int) -> int:
+    with db.connect() as connection:
+        return connection.execute(
+            "SELECT COUNT(*) FROM tournament_submissions "
+            "WHERE guild_id = ? AND state = 'pending'",
+            (guild_id,),
+        ).fetchone()[0]
+
+
 def pending_topic(guild_id: int, topic: int) -> bool:
     with db.connect() as connection:
         return (
