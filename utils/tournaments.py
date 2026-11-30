@@ -178,6 +178,7 @@ def ensure_tables() -> None:
                 "group_stage": "INTEGER NOT NULL DEFAULT 0",
                 "series": "TEXT",
                 "division": "TEXT",
+                "otr_id": "INTEGER",
             },
         )
         _add_missing_columns(

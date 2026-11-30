@@ -165,7 +165,28 @@ CREATE TABLE IF NOT EXISTS tournaments (
     -- Imported tournaments with divisions: one tournament per division,
     -- sharing the series name (the name without the division).
     series TEXT,
-    division TEXT
+    division TEXT,
+    -- o!TR tournament this was synced from (or matches), if any.
+    otr_id INTEGER
+);
+
+-- Tournaments o!TR knows Romanian players played in (see utils/otr.py).
+CREATE TABLE IF NOT EXISTS otr_catalog (
+    otr_id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    abbreviation TEXT,
+    forum_url TEXT,
+    rank_min INTEGER,
+    lobby_size INTEGER NOT NULL DEFAULT 1,
+    start_time TEXT,
+    end_time TEXT,
+    verification INTEGER NOT NULL DEFAULT 0,
+    ro_players INTEGER NOT NULL DEFAULT 0,
+    -- comma separated osu ids of those players
+    players TEXT,
+    -- the stored tournament, once imported or matched
+    tournament_id INTEGER
+        REFERENCES tournaments (id) ON DELETE SET NULL
 );
 
 -- A tournament can be announced in several channels (one per rank

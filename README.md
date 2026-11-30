@@ -156,6 +156,8 @@ Discord Bot/
 | `/tournament history` | Show the tournaments (imported and hosted) a player has played in, with their placement. |
 | `/tournament-wiki` | A tournament's page: details, winner and runner-up (worked out from the final), stages, the Romanian players by team, and links. Without a name it lists all tournaments with their winners. |
 | `/tournament wiki-edit` | Add or change a wiki page's description, host, winner / runner-up (when the bot can't work them out), field size, bracket type, name and links (Administrator only; `-` clears a text field). |
+| `/tournament otr-preview` | Finds the tournaments Romanian players have played in via [o!TR](https://otr.stagec.net) and lists them in a text file. Saves only a catalog, imports nothing (Administrator only; needs `OTR_API_KEY` in `.env`). |
+| `/tournament otr-sync` | Imports the catalogued o!TR tournaments (`limit`, default 20, newest first; verified ones only unless `include_unverified`) with all their matches. o!TR has no stage names, so placements and winners need a sheet `/tournament import` with the same tournament name, which merges into the o!TR one (Administrator only). |
 
 Tournament posts carry buttons:
 

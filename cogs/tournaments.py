@@ -17,6 +17,7 @@ from utils.tournament_embed import (
     build_tournament_embed,
     discord_timestamp,
 )
+from utils import otr
 from utils import tournament_import as importer
 from utils import tournament_sheet as sheet
 from utils import tournament_stats as stats
@@ -2280,16 +2281,31 @@ class Tournaments(commands.Cog):
             groups.setdefault(summary.division, []).append(summary)
 
         divided = any(division is not None for division in groups)
-        replaced = None
+        replaced: list[int] = []
+
+        # Tournaments that already hold these matches (an earlier
+        # import, or one created from o!TR).
+        overlap = [
+            row
+            for row in otr.tournaments_with_matches(
+                guild.id,
+                [summary.mp_id for summary in summaries],
+            )
+            if row["imported"]
+        ]
 
         if divided:
+            stale = {row["id"] for row in overlap if row["series"] is None}
             old = importer.find_imported(guild.id, name)
 
             if old is not None and old["series"] is None:
-                # An earlier import of this sheet that merged the
-                # divisions into one tournament.
-                db.delete_tournament(old["id"])
-                replaced = old["id"]
+                stale.add(old["id"])
+
+            # Earlier imports that merged the divisions into one
+            # tournament are replaced by one tournament per division.
+            for stale_id in sorted(stale):
+                db.delete_tournament(stale_id)
+                replaced.append(stale_id)
 
         results = []
 
@@ -2300,6 +2316,18 @@ class Tournaments(commands.Cog):
                 else name
             )
             existing = importer.find_imported(guild.id, full_name)
+
+            if existing is None and not divided and overlap:
+                # The matches are already stored under another name
+                # (created from o!TR): fill that tournament in.
+                existing = db.get_tournament(overlap[0]["id"], guild.id)
+
+                if existing is not None:
+                    importer.adopt_tournament(
+                        existing["id"],
+                        full_name,
+                        sheet_url,
+                    )
 
             tournament_id = (
                 existing["id"]
@@ -2347,11 +2375,12 @@ class Tournaments(commands.Cog):
 
         lines = []
 
-        if replaced is not None:
+        if replaced:
             lines.append(
-                f"♻️ The earlier import of **{name}** (#{replaced}) "
-                "mixed the divisions together, so I replaced it with "
-                "one tournament per division."
+                "♻️ Replaced "
+                + ", ".join(f"#{item}" for item in replaced)
+                + f" (an earlier import of **{name}** that mixed the "
+                "divisions together) with one tournament per division."
             )
             lines.append("")
 
@@ -2423,6 +2452,367 @@ class Tournaments(commands.Cog):
         )
 
         return EmbedFactory.success("Tournament Imported", "\n".join(lines))
+
+    # --------------------------------------------------
+    # o!TR (administrators)
+    # --------------------------------------------------
+
+    async def otr_guard(
+        self,
+        interaction: discord.Interaction,
+    ) -> str | None:
+        """The o!TR API key, or None after telling the user why not."""
+
+        member = interaction.user
+
+        if interaction.guild is None or not isinstance(
+            member, discord.Member
+        ):
+            await server_only(interaction)
+            return None
+
+        if not member.guild_permissions.administrator:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "No Permission",
+                    "Only administrators can use o!TR imports.",
+                ),
+                ephemeral=True,
+            )
+            return None
+
+        key = os.getenv("OTR_API_KEY")
+
+        if not key:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "o!TR Key Missing",
+                    "Add `OTR_API_KEY=...` (an o!TR API key) to the "
+                    "bot's `.env` and restart the bot.",
+                ),
+                ephemeral=True,
+            )
+            return None
+
+        if self.import_lock.locked():
+            await interaction.response.send_message(
+                embed=EmbedFactory.warning(
+                    "Import Running",
+                    "Another import is still running. Wait for it "
+                    "to finish first.",
+                ),
+                ephemeral=True,
+            )
+            return None
+
+        return key
+
+    async def otr_deliver(
+        self,
+        interaction: discord.Interaction,
+        embed: discord.Embed,
+        file: discord.File | None = None,
+    ) -> None:
+        kwargs = {"embed": embed, "ephemeral": True}
+
+        if file is not None:
+            kwargs["file"] = file
+
+        try:
+            await interaction.followup.send(**kwargs)
+        except discord.HTTPException:
+            # The interaction token lasts 15 minutes.
+            if interaction.channel is not None:
+                kwargs.pop("ephemeral")
+                await interaction.channel.send(
+                    content=interaction.user.mention, **kwargs
+                )
+
+    @tournament.command(
+        name="otr-preview",
+        description="See which tournaments o!TR has for Romanian players (admins).",
+    )
+    async def otr_preview(
+        self,
+        interaction: discord.Interaction,
+    ) -> None:
+        key = await self.otr_guard(interaction)
+
+        if key is None:
+            return
+
+        await interaction.response.defer(ephemeral=True)
+
+        async with self.import_lock:
+            try:
+                embed, file = await self.run_otr_preview(
+                    interaction,
+                    otr.OtrClient(key),
+                )
+            except otr.OtrError as error:
+                embed, file = EmbedFactory.error("o!TR Error", str(error)), None
+            except Exception as error:
+                print(
+                    "[TOURNAMENTS] o!TR preview error: "
+                    f"{type(error).__name__}: {error}"
+                )
+                embed, file = EmbedFactory.error(
+                    "o!TR Preview Failed",
+                    "Something went wrong. Nothing was imported; you "
+                    "can run it again.",
+                ), None
+
+        await self.otr_deliver(interaction, embed, file)
+
+    async def run_otr_preview(
+        self,
+        interaction: discord.Interaction,
+        client: otr.OtrClient,
+    ) -> tuple[discord.Embed, discord.File | None]:
+        player_ids = otr.romanian_player_ids()
+
+        if not player_ids:
+            return EmbedFactory.warning(
+                "No Players",
+                "I know no Romanian players yet (link accounts or add "
+                "players first).",
+            ), None
+
+        async def progress(done: int, total: int) -> None:
+            try:
+                await interaction.edit_original_response(
+                    embed=EmbedFactory.info(
+                        "Asking o!TR…",
+                        f"Player {done}/{total}.",
+                    )
+                )
+            except discord.HTTPException:
+                pass
+
+        found, with_history = await otr.discover(
+            client,
+            player_ids,
+            progress,
+        )
+        otr.save_catalog(found)
+
+        rows = otr.catalog()
+        everything = otr.catalog(verified_only=False)
+
+        by_status: dict[str, int] = {}
+
+        for item in found.values():
+            label = otr.STATUS_NAMES.get(item.verification, "?")
+            by_status[label] = by_status.get(label, 0) + 1
+
+        verified = [row for row in rows]
+        new = [row for row in verified if row["tournament_id"] is None]
+        dates = sorted(
+            row["start_time"][:10]
+            for row in verified
+            if row["start_time"]
+        )
+
+        lines = [
+            f"• Players asked: **{len(player_ids)}** "
+            f"(**{with_history}** are in o!TR)",
+            f"• Tournaments found: **{len(found)}** — "
+            + ", ".join(
+                f"{count} {label}" for label, count in by_status.items()
+            ),
+            f"• Verified, not imported yet: **{len(new)}** "
+            f"of {len(verified)}",
+        ]
+
+        if dates:
+            lines.append(f"• Dates: {dates[0]} → {dates[-1]}")
+
+        top = sorted(
+            verified,
+            key=lambda row: row["ro_players"],
+            reverse=True,
+        )[:8]
+
+        if top:
+            lines.append("")
+            lines.append("**Most Romanian players:**")
+            lines.extend(
+                f"• {row['name']} — {row['ro_players']} player(s)"
+                for row in top
+            )
+
+        lines += [
+            "",
+            "Nothing was imported. Run `/tournament otr-sync` to "
+            "import the verified ones (it is safe to run again; it "
+            "continues where it stopped). The attached list has every "
+            "tournament found.",
+        ]
+
+        text = "\n".join(
+            f"{(row['start_time'] or '??')[:10]} | {row['name']}"
+            + (f" ({row['abbreviation']})" if row["abbreviation"] else "")
+            + f" | {'#' + format(row['rank_min'], ',') + '+' if row['rank_min'] else 'open'}"
+            + f" | {row['ro_players']} RO | "
+            + otr.STATUS_NAMES.get(row["verification"], "?")
+            + (" | imported" if row["tournament_id"] else "")
+            for row in everything
+        )
+
+        return (
+            EmbedFactory.success("o!TR Preview", "\n".join(lines)),
+            discord.File(
+                io.BytesIO((text + "\n").encode("utf-8")),
+                filename="otr-tournaments.txt",
+            ),
+        )
+
+    @tournament.command(
+        name="otr-sync",
+        description="Import tournaments found by o!TR (admins).",
+    )
+    @app_commands.describe(
+        limit="How many tournaments to import in this run.",
+        include_unverified="Also import tournaments o!TR has not verified.",
+    )
+    async def otr_sync(
+        self,
+        interaction: discord.Interaction,
+        limit: app_commands.Range[int, 1, 200] = 20,
+        include_unverified: bool = False,
+    ) -> None:
+        key = await self.otr_guard(interaction)
+
+        if key is None:
+            return
+
+        await interaction.response.defer(ephemeral=True)
+
+        async with self.import_lock:
+            try:
+                embed = await self.run_otr_sync(
+                    interaction,
+                    otr.OtrClient(key),
+                    limit,
+                    include_unverified,
+                )
+            except otr.OtrError as error:
+                embed = EmbedFactory.error("o!TR Error", str(error))
+            except Exception as error:
+                print(
+                    "[TOURNAMENTS] o!TR sync error: "
+                    f"{type(error).__name__}: {error}"
+                )
+                embed = EmbedFactory.error(
+                    "o!TR Sync Failed",
+                    "Something went wrong. Tournaments finished before "
+                    "the error are saved; run it again to continue.",
+                )
+
+        await self.otr_deliver(interaction, embed)
+
+    async def run_otr_sync(
+        self,
+        interaction: discord.Interaction,
+        client: otr.OtrClient,
+        limit: int,
+        include_unverified: bool,
+    ) -> discord.Embed:
+        guild = interaction.guild
+        rows = otr.catalog(
+            only_new=True,
+            verified_only=not include_unverified,
+            limit=limit,
+        )
+
+        if not rows:
+            return EmbedFactory.info(
+                "Nothing To Sync",
+                "No new tournaments in the o!TR list. Run "
+                "`/tournament otr-preview` to look again.",
+            )
+
+        added: list[str] = []
+        linked = empty = 0
+        failed: list[str] = []
+        matches = maps = 0
+
+        for index, row in enumerate(rows, start=1):
+            try:
+                await interaction.edit_original_response(
+                    embed=EmbedFactory.info(
+                        "Importing from o!TR…",
+                        f"{index}/{len(rows)}: **{row['name']}**",
+                    )
+                )
+            except discord.HTTPException:
+                pass
+
+            detail = await client.tournament(row["otr_id"])
+
+            if detail is None:
+                failed.append(row["name"])
+                continue
+
+            romanian = {
+                int(value)
+                for value in (row["players"] or "").split(",")
+                if value
+            }
+            outcome, tournament_id, stats = otr.sync_one(
+                guild.id,
+                interaction.user.id,
+                row,
+                detail,
+                romanian,
+            )
+
+            if outcome == "new":
+                added.append(f"#{tournament_id} {row['name']}")
+                matches += stats["matches"]
+                maps += stats["games"]
+            elif outcome == "linked":
+                linked += 1
+            else:
+                empty += 1
+
+        remaining = len(
+            otr.catalog(
+                only_new=True,
+                verified_only=not include_unverified,
+            )
+        )
+
+        lines = [
+            f"• Imported: **{len(added)}** tournaments "
+            f"({matches} matches, {maps} maps)",
+            f"• Already stored (e.g. from a sheet), now linked: "
+            f"**{linked}**",
+            f"• No usable matches: **{empty}**",
+        ]
+
+        if failed:
+            lines.append(
+                f"• ⚠️ Could not fetch **{len(failed)}**: "
+                + ", ".join(failed[:8])
+            )
+
+        if added:
+            lines.append("")
+            lines.extend(f"• {name}" for name in added[:12])
+
+            if len(added) > 12:
+                lines.append(f"… and {len(added) - 12} more")
+
+        lines += [
+            "",
+            f"**{remaining}** more waiting."
+            + (" Run `/tournament otr-sync` again." if remaining else ""),
+            "Stages, placements and winners come from a sheet: use "
+            "`/tournament import` with the same tournament name.",
+        ]
+
+        return EmbedFactory.success("o!TR Sync", "\n".join(lines))
 
     @tournament.command(
         name="history",

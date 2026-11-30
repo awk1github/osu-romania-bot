@@ -744,6 +744,9 @@ def create_imported(
     created_by: int,
     series: str | None = None,
     division: str | None = None,
+    forum_url: str | None = None,
+    rank_min: int | None = None,
+    team_size: int = 1,
 ) -> int:
     now = datetime.now(timezone.utc)
 
@@ -752,14 +755,14 @@ def create_imported(
             guild_id=guild_id,
             name=name.strip(),
             format="Imported",
-            team_size=1,
-            rank_min=None,
+            team_size=max(1, team_size),
+            rank_min=rank_min,
             rank_max=None,
             beginner_friendly=False,
             registration_deadline=now,
             start_date=None,
-            forum_url=None,
-            sheet_url=sheet_url,
+            forum_url=forum_url,
+            sheet_url=sheet_url or None,
             signup_url=None,
             created_by=created_by,
             status="finished",
@@ -778,6 +781,31 @@ def create_imported(
         connection.commit()
 
     return tournament_id
+
+
+def adopt_tournament(
+    tournament_id: int,
+    name: str,
+    sheet_url: str,
+    series: str | None = None,
+    division: str | None = None,
+) -> None:
+    """
+    Make an existing imported tournament (e.g. one created from o!TR)
+    the one a sheet import fills in: it gets the sheet's name.
+    """
+
+    with db.connect() as connection:
+        connection.execute(
+            """
+            UPDATE tournaments
+            SET name = ?, sheet_url = ?, series = ?, division = ?,
+                imported = 1
+            WHERE id = ?
+            """,
+            (name, sheet_url, series, division, tournament_id),
+        )
+        connection.commit()
 
 
 # Bracket types the import can be told about: key -> (label, teams).
