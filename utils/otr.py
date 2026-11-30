@@ -170,6 +170,49 @@ class OtrClient:
 
         return data if isinstance(data, dict) else None
 
+    async def match(self, otr_match_id: int) -> dict[str, Any] | None:
+        data = await self.get(f"/matches/{otr_match_id}")
+
+        return data if isinstance(data, dict) else None
+
+    async def fill_matches(
+        self,
+        detail: dict[str, Any],
+        limit: int = 150,
+    ) -> int:
+        """
+        If the tournament came without the maps of its matches, fetch
+        them one by one. Returns how many matches were fetched.
+        """
+
+        matches = detail.get("matches") or []
+
+        if not matches or any(m.get("games") for m in matches):
+            return 0
+
+        fetched = 0
+
+        for index, match in enumerate(matches[:limit]):
+            if match.get("id") is None:
+                continue
+
+            full = await self.match(int(match["id"]))
+
+            if full:
+                matches[index] = full
+                fetched += 1
+
+        return fetched
+
+
+def describe(detail: dict[str, Any]) -> str:
+    """Counts of what a tournament response held, for diagnosing."""
+
+    matches = detail.get("matches") or []
+    games = sum(len(m.get("games") or []) for m in matches)
+
+    return f"{len(matches)} matches, {games} maps"
+
 
 # --------------------------------------------------
 # DISCOVERY

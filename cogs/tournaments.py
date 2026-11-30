@@ -2734,6 +2734,7 @@ class Tournaments(commands.Cog):
 
         added: list[str] = []
         linked = empty = 0
+        empty_notes: list[str] = []
         failed: list[str] = []
         matches = maps = 0
 
@@ -2754,6 +2755,7 @@ class Tournaments(commands.Cog):
                 failed.append(row["name"])
                 continue
 
+            await client.fill_matches(detail)
             romanian = {
                 int(value)
                 for value in (row["players"] or "").split(",")
@@ -2776,6 +2778,11 @@ class Tournaments(commands.Cog):
             else:
                 empty += 1
 
+                if len(empty_notes) < 6:
+                    empty_notes.append(
+                        f"{row['name']} ({otr.describe(detail)})"
+                    )
+
         remaining = len(
             otr.catalog(
                 only_new=True,
@@ -2790,6 +2797,9 @@ class Tournaments(commands.Cog):
             f"**{linked}**",
             f"• No usable matches: **{empty}**",
         ]
+
+        if empty_notes:
+            lines.append("  e.g. " + "; ".join(empty_notes))
 
         if failed:
             lines.append(
