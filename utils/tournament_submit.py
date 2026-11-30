@@ -495,3 +495,60 @@ def delete_submission(submission_id: int) -> None:
             (submission_id,),
         )
         connection.commit()
+
+
+# --------------------------------------------------
+# THE QUEUE
+# --------------------------------------------------
+
+def toggle_vote(submission_id: int, user_id: int) -> bool:
+    """Add the user's vote, or take it back. True if it is now a vote."""
+
+    with db.connect() as connection:
+        removed = connection.execute(
+            "DELETE FROM tournament_submission_votes "
+            "WHERE submission_id = ? AND user_id = ?",
+            (submission_id, user_id),
+        ).rowcount
+
+        if not removed:
+            connection.execute(
+                "INSERT INTO tournament_submission_votes "
+                "(submission_id, user_id) VALUES (?, ?)",
+                (submission_id, user_id),
+            )
+
+        connection.commit()
+
+        return not removed
+
+
+def vote_count(submission_id: int) -> int:
+    with db.connect() as connection:
+        return connection.execute(
+            "SELECT COUNT(*) FROM tournament_submission_votes "
+            "WHERE submission_id = ?",
+            (submission_id,),
+        ).fetchone()[0]
+
+
+def queue(guild_id: int) -> list:
+    """Pending suggestions, oldest first."""
+
+    with db.connect() as connection:
+        return connection.execute(
+            """
+            SELECT * FROM tournament_submissions
+            WHERE guild_id = ? AND state = 'pending'
+            ORDER BY id
+            """,
+            (guild_id,),
+        ).fetchall()
+
+
+def queue_position(guild_id: int, submission_id: int) -> int | None:
+    for place, row in enumerate(queue(guild_id), start=1):
+        if row["id"] == submission_id:
+            return place
+
+    return None

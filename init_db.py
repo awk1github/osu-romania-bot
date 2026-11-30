@@ -333,6 +333,14 @@ CREATE TABLE IF NOT EXISTS tournament_submissions (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Members' votes of support for a suggestion in the queue.
+CREATE TABLE IF NOT EXISTS tournament_submission_votes (
+    submission_id INTEGER NOT NULL
+        REFERENCES tournament_submissions (id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL,
+    PRIMARY KEY (submission_id, user_id)
+);
+
 CREATE TABLE IF NOT EXISTS tournament_review_settings (
     guild_id INTEGER PRIMARY KEY,
     review_channel_id INTEGER,

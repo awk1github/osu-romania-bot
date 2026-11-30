@@ -1514,17 +1514,32 @@ STATUS_NAMES = {
 def submission_embed(
     row: sqlite3.Row,
     *,
+    position: int | None = None,
+    votes: int = 0,
     note: str | None = None,
 ) -> discord.Embed:
-    colors = {
-        "pending": discord.Color.blue(),
-        "approved": discord.Color.green(),
-        "rejected": discord.Color.red(),
-    }
-    embed = discord.Embed(
-        title=f"Suggested tournament: {row['name']}",
-        color=colors.get(row["state"], discord.Color.blue()),
+    lines = ["⏳ **In the queue**, waiting for staff to review it."]
+
+    if position is not None:
+        lines.append(f"Queue position: **#{position}**")
+
+    lines.append(
+        f"👍 **{votes}** "
+        + ("supporter" if votes == 1 else "supporters")
+        + " — press the button if you would play it."
     )
+    embed = discord.Embed(
+        title=f"⏳ {row['name']}",
+        description="\n".join(lines),
+        color=discord.Color.orange(),
+    )
+
+    try:
+        embed.timestamp = datetime.fromisoformat(
+            row["created_at"]
+        ).replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        pass
     has_rank = row["rank_min"] is not None or row["rank_max"] is not None
     size = None
 
@@ -1579,7 +1594,7 @@ def submission_embed(
     if note:
         embed.add_field(name="Decision", value=note, inline=False)
 
-    embed.set_footer(text=f"Suggestion #{row['id']}")
+    embed.set_footer(text=f"Suggestion #{row['id']} · queued")
 
     return embed
 
@@ -1814,8 +1829,63 @@ class RejectSubmission(
         )
 
 
-def review_view(submission_id: int) -> discord.ui.View:
+class VoteSubmission(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"tournament:sub:vote:(?P<id>[0-9]+)",
+):
+    def __init__(self, submission_id: int, votes: int = 0):
+        self.submission_id = submission_id
+
+        super().__init__(
+            discord.ui.Button(
+                label=f"I would play this ({votes})",
+                emoji="👍",
+                style=discord.ButtonStyle.secondary,
+                custom_id=f"tournament:sub:vote:{submission_id}",
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        row = submit.get_submission(self.submission_id)
+
+        if row is None or row["state"] != "pending":
+            await interaction.response.send_message(
+                embed=EmbedFactory.info(
+                    "Closed", "This suggestion was already decided."
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if row["submitted_by"] == interaction.user.id:
+            await interaction.response.send_message(
+                embed=EmbedFactory.info(
+                    "Your Own Suggestion",
+                    "You cannot vote for your own suggestion.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        submit.toggle_vote(self.submission_id, interaction.user.id)
+        votes = submit.vote_count(self.submission_id)
+        position = (
+            submit.queue_position(row["guild_id"], row["id"])
+        )
+
+        await interaction.response.edit_message(
+            embed=submission_embed(row, position=position, votes=votes),
+            view=review_view(row["id"], votes),
+        )
+
+
+def review_view(submission_id: int, votes: int = 0) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
+    view.add_item(VoteSubmission(submission_id, votes))
     view.add_item(ApproveSubmission(submission_id))
     view.add_item(RejectSubmission(submission_id))
 
@@ -1844,6 +1914,7 @@ class Tournaments(commands.Cog):
             LFTDoneButton,
             ApproveSubmission,
             RejectSubmission,
+            VoteSubmission,
         )
 
         self.background_loop.start()
@@ -3850,6 +3921,14 @@ class Tournaments(commands.Cog):
             )
             return
 
+        if interaction.channel_id != channel.id:
+            await refuse(
+                "Wrong Channel",
+                f"Send suggestions in {channel.mention}, where everyone "
+                "can see the queue.",
+            )
+            return
+
         topic = submit.topic_id(forum_link)
 
         if topic is None:
@@ -4022,7 +4101,12 @@ class Tournaments(commands.Cog):
         try:
             message = await channel.send(
                 content=role.mention if role else None,
-                embed=submission_embed(row),
+                embed=submission_embed(
+                    row,
+                    position=submit.queue_position(
+                        guild.id, submission_id
+                    ),
+                ),
                 view=review_view(submission_id),
                 allowed_mentions=(
                     discord.AllowedMentions(roles=[role])
@@ -4047,11 +4131,38 @@ class Tournaments(commands.Cog):
             embed=EmbedFactory.success(
                 "Suggestion Sent",
                 f"**{row['name']}** is in the queue "
-                f"(**{submit.pending_count(guild.id)}** waiting). "
-                "I will message you when staff decide.",
+                f"(**{submit.pending_count(guild.id)}** waiting): "
+                f"{message.jump_url}\n"
+                "Everyone can see it and vote for it. I will message "
+                "you when staff decide.",
             ),
             ephemeral=True,
         )
+
+    async def refresh_queue(self, guild: discord.Guild) -> None:
+        """Update the queue positions shown on the waiting posts."""
+
+        for place, row in enumerate(submit.queue(guild.id), start=1):
+            channel = guild.get_channel(row["review_channel_id"] or 0)
+
+            if not isinstance(channel, discord.TextChannel) or not row[
+                "review_message_id"
+            ]:
+                continue
+
+            try:
+                message = await channel.fetch_message(
+                    row["review_message_id"]
+                )
+                await message.edit(
+                    embed=submission_embed(
+                        row,
+                        position=place,
+                        votes=submit.vote_count(row["id"]),
+                    )
+                )
+            except discord.HTTPException:
+                pass
 
     async def finish_submission(
         self,
@@ -4086,6 +4197,8 @@ class Tournaments(commands.Cog):
                 await message.delete()
             except discord.HTTPException:
                 pass
+
+        await self.refresh_queue(guild)
 
         text = (
             f"Your suggestion **{row['name']}** was approved and is "
