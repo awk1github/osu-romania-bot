@@ -172,6 +172,7 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
         start_date: datetime | None,
         status: str,
         submission: sqlite3.Row | None = None,
+        team_size: int | None = None,
     ) -> None:
         super().__init__()
 
@@ -180,6 +181,12 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
         self.start_date = start_date
         self.status = status
         self.submission_id = submission["id"] if submission else None
+
+        # Players in a team: not always the NvN of the format (a 4v4
+        # tournament can have teams of 8). Empty = same as the format.
+        self.team_size_override = team_size or (
+            submission["team_size"] if submission else None
+        )
 
         # The fields are shared by every modal of this class, so every
         # field is set each time: a suggestion's values must not show
@@ -227,6 +234,10 @@ class CreateTournamentModal(discord.ui.Modal, title="Create tournament"):
             format_text, team_size = db.parse_format(
                 self.format_input.value
             )
+
+            if self.team_size_override is not None:
+                team_size = db.check_team_size(self.team_size_override)
+
             rank_min, rank_max = db.parse_rank_range(
                 self.rank_input.value
             )
@@ -619,39 +630,21 @@ class EditTournamentModal(discord.ui.Modal, title="Edit tournament"):
             )
             forum_url, sheet_url, signup_url = db.classify_links(link_text)
 
-            # ---- team size: from the format, or given explicitly -----
-            format_changed = (
-                " ".join(format_text.split()) != row["format"]
-            )
-
-            if self.team_size is None:
-                team_size = (
-                    size_in_format if format_changed else row["team_size"]
-                )
+            # ---- team size: not tied to the NvN of the format -------
+            # (a 4v4 tournament can have teams of 8). It only follows
+            # the format when it always did, i.e. it equalled the old NvN.
+            if self.team_size is not None:
+                team_size = db.check_team_size(self.team_size)
             else:
-                team_size = self.team_size
+                team_size = row["team_size"]
+                old_size = db.parse_format(row["format"])[1] if (
+                    re.search(r"\d\s*v\s*\d", row["format"])
+                ) else None
 
-                if not 1 <= team_size <= db.MAX_TEAM_SIZE:
-                    raise db.TournamentInputError(
-                        f"Team size must be between 1 and "
-                        f"{db.MAX_TEAM_SIZE}."
-                    )
-
-                if format_changed and size_in_format != team_size:
-                    raise db.TournamentInputError(
-                        f"The format says {size_in_format}v"
-                        f"{size_in_format} but you gave team size "
-                        f"{team_size}. Make them agree."
-                    )
-
-                if size_in_format != team_size:
-                    format_text = re.sub(
-                        r"\d+\s*v\s*\d+",
-                        f"{team_size}v{team_size}",
-                        format_text,
-                        count=1,
-                        flags=re.IGNORECASE,
-                    )
+                if old_size == row["team_size"] and (
+                    size_in_format != old_size
+                ):
+                    team_size = size_in_format
 
             # ---- the posts live in the channels of the rank range ----
             if set(db.brackets_for_range(rank_min, rank_max)) != set(
@@ -1854,9 +1847,9 @@ def submission_embed(
     except (TypeError, ValueError):
         pass
     has_rank = row["rank_min"] is not None or row["rank_max"] is not None
-    size = None
+    size = row["team_size"]
 
-    if row["format"]:
+    if size is None and row["format"]:
         match = re.search(r"(\d+)\s*v", row["format"], re.IGNORECASE)
         size = match.group(1) if match else None
 
@@ -1870,7 +1863,10 @@ def submission_embed(
         ),
     )
     embed.add_field(name="Format", value=row["format"] or "not found")
-    embed.add_field(name="Team size", value=size or "not found")
+    embed.add_field(
+        name="Team size",
+        value=str(size) if size else "not found",
+    )
     embed.add_field(
         name="Bracket size",
         value=row["bracket_size"] or "not found",
@@ -2656,6 +2652,10 @@ class Tournaments(commands.Cog):
             "Pick 'Already ongoing' for a tournament whose "
             "registration has already closed."
         ),
+        team_size=(
+            "Players in a team, if different from the format "
+            "(a 4v4 tournament can have teams of 8)."
+        ),
     )
     @app_commands.choices(
         status=[
@@ -2675,6 +2675,7 @@ class Tournaments(commands.Cog):
         beginner_friendly: bool = False,
         start: str | None = None,
         status: str = "registration",
+        team_size: int | None = None,
     ) -> None:
         member = interaction.user
 
@@ -2697,6 +2698,16 @@ class Tournaments(commands.Cog):
                 ephemeral=True,
             )
             return
+
+        if team_size is not None:
+            try:
+                db.check_team_size(team_size)
+            except db.TournamentInputError as error:
+                await interaction.response.send_message(
+                    embed=EmbedFactory.error("Invalid Team Size", str(error)),
+                    ephemeral=True,
+                )
+                return
 
         start_date = None
 
@@ -2736,6 +2747,7 @@ class Tournaments(commands.Cog):
                 beginner_friendly=beginner_friendly,
                 start_date=start_date,
                 status=status,
+                team_size=team_size,
             )
         )
 
@@ -4232,6 +4244,7 @@ class Tournaments(commands.Cog):
         prize_pool="Optional: what can be won.",
         discord_link="Optional: the tournament's Discord server invite.",
         signup_link="Optional: where to sign up, if not the forum post.",
+        team_size="Optional: players in a team (e.g. 8 for a 4v4 cup).",
     )
     @app_commands.choices(
         status=[
@@ -4253,6 +4266,7 @@ class Tournaments(commands.Cog):
         prize_pool: str | None = None,
         discord_link: str | None = None,
         signup_link: str | None = None,
+        team_size: int | None = None,
     ) -> None:
         guild, member = interaction.guild, interaction.user
 
@@ -4411,6 +4425,9 @@ class Tournaments(commands.Cog):
                     "`bracket_size` must be between 2 and 256."
                 )
 
+            if team_size is not None:
+                db.check_team_size(team_size)
+
             if name is not None and not 3 <= len(name.strip()) <= 100:
                 raise db.TournamentInputError(
                     "`name` must be 3 to 100 characters."
@@ -4444,6 +4461,7 @@ class Tournaments(commands.Cog):
                     str(info.bracket_size) if info.bracket_size else None
                 )
             ),
+            team_size=team_size or info.team_size,
             name=(name or "").strip() or info.name[:100],
             format_text=format_text,
             rank_min=rank_min,

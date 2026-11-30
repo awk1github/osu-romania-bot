@@ -210,6 +210,7 @@ def ensure_tables() -> None:
                 "prize_pool": "TEXT",
                 "discord_url": "TEXT",
                 "bracket_size": "TEXT",
+                "team_size": "INTEGER",
             },
         )
         _add_missing_columns(
@@ -1446,6 +1447,17 @@ def _parse_rank_number(text: str) -> int:
         raise TournamentInputError("Ranks must be 1 or higher.")
 
     return value
+
+
+def check_team_size(size: int) -> int:
+    """A roster size (players in a team), 1 to MAX_TEAM_SIZE."""
+
+    if not 1 <= size <= MAX_TEAM_SIZE:
+        raise TournamentInputError(
+            f"Team size must be between 1 and {MAX_TEAM_SIZE}."
+        )
+
+    return size
 
 
 def parse_rank_range(text: str) -> tuple[int | None, int | None]:

@@ -318,6 +318,7 @@ CREATE TABLE IF NOT EXISTS tournament_submissions (
     rank_min INTEGER,
     rank_max INTEGER,
     deadline TEXT,
+    team_size INTEGER,
     prize_pool TEXT,
     discord_url TEXT,
     bracket_size TEXT,

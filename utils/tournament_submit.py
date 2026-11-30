@@ -149,24 +149,38 @@ def rank_text(*texts: str) -> str | None:
     return None
 
 
-def team_size(*texts: str) -> tuple[int, str] | None:
-    """(size, '2v2') from the first text that states one."""
+def match_format(*texts: str) -> tuple[int, str] | None:
+    """(players per side, '2v2') from the first text that states one."""
 
     for text in texts:
-        if not text:
-            continue
+        match = re.search(r"\b(\d)\s*v\s*(\d)\b", text or "", re.IGNORECASE)
 
-        match = re.search(
-            r"\b(\d)\s*v\s*(\d)\b", text, re.IGNORECASE
-        ) or re.search(
-            r"team\s*size\W{0,6}(\d)\b", text, re.IGNORECASE
-        )
-
-        if match:
+        if match and 1 <= int(match.group(1)) <= db.MAX_TEAM_SIZE:
             size = int(match.group(1))
 
-            if 1 <= size <= db.MAX_TEAM_SIZE:
-                return size, f"{size}v{size}"
+            return size, f"{size}v{size}"
+
+    return None
+
+
+def roster_size(*texts: str) -> int | None:
+    """Players in a team, when the post says so ('team size: 8')."""
+
+    for text in texts:
+        match = re.search(
+            r"(?:team\s*size|roster(?:\s*size)?|players\s+per\s+team"
+            r"|teams?\s+of)\W{0,8}(\d{1,2})\b",
+            text or "",
+            re.IGNORECASE,
+        ) or re.search(
+            r"\b(\d{1,2})\s*(?:players|members)\s+(?:per|in\s+(?:a|each|every))"
+            r"\s+team",
+            text or "",
+            re.IGNORECASE,
+        )
+
+        if match and 1 <= int(match.group(1)) <= db.MAX_TEAM_SIZE:
+            return int(match.group(1))
 
     return None
 
@@ -280,14 +294,14 @@ def parse_topic(data: Any, fallback_id: int = 0) -> ForumInfo | None:
             if url not in links:
                 links.append(url)
 
-    size = team_size(title, text)
+    size = match_format(title, text)
 
     return ForumInfo(
         topic_id=int(topic.get("id") or fallback_id or 0),
         title=title,
         name=clean_name(title),
         rank_text=rank_text(title, text),
-        team_size=size[0] if size else None,
+        team_size=roster_size(title, text),
         format_text=size[1] if size else None,
         prize_pool=prize_pool(text),
         bracket_size=bracket_size(title, text),
@@ -421,6 +435,7 @@ def create_submission(
     discord_url: str | None = None,
     prize_pool: str | None = None,
     bracket_size: str | None = None,
+    team_size: int | None = None,
 ) -> int:
     with db.connect() as connection:
         cursor = connection.execute(
@@ -428,13 +443,14 @@ def create_submission(
             INSERT INTO tournament_submissions (
                 guild_id, submitted_by, topic_id, forum_url, sheet_url,
                 signup_url, name, format, rank_min, rank_max, deadline,
-                status, discord_url, prize_pool, bracket_size
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                status, discord_url, prize_pool, bracket_size, team_size
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 guild_id, user_id, topic, forum_url, sheet_url,
                 signup_url, name, format_text, rank_min, rank_max,
                 deadline, status, discord_url, prize_pool, bracket_size,
+                team_size,
             ),
         )
         connection.commit()
