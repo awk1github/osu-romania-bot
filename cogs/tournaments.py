@@ -17,6 +17,7 @@ from utils.tournament_embed import (
     discord_timestamp,
 )
 from utils import tournament_import as importer
+from utils import tournament_stats as stats
 from utils import tournament_social as social
 from views.tournament import (
     FollowButton,
@@ -1913,6 +1914,253 @@ class Tournaments(commands.Cog):
         )
 
         await interaction.response.send_message(embed=embed)
+
+    @tournament.command(
+        name="inspect",
+        description="Show how the bot reads an osu! match (admins).",
+    )
+    @app_commands.describe(
+        match="Match link or id, e.g. https://osu.ppy.sh/community/matches/123",
+    )
+    async def inspect_match(
+        self,
+        interaction: discord.Interaction,
+        match: str,
+    ) -> None:
+        member = interaction.user
+
+        if not isinstance(member, discord.Member) or (
+            not member.guild_permissions.administrator
+        ):
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "No Permission",
+                    "Only administrators can inspect matches.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        ids = importer.extract_match_ids(match) or (
+            [int(match.strip())] if match.strip().isdigit() else []
+        )
+
+        if not ids:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Invalid Match",
+                    "Give an osu! match link or its number.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+
+        data = await importer.fetch_match(ids[0], OsuAPI.api_get)
+
+        if data is None:
+            await interaction.followup.send(
+                embed=EmbedFactory.error(
+                    "Match Not Found",
+                    "The osu! API returned nothing for that match "
+                    "(wrong id, or it was deleted).",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        lines = importer.explain_match(
+            data,
+            importer.known_player_ids(),
+        )
+
+        text = "\n".join(lines)
+
+        if len(text) > 4000:
+            text = text[:3990].rsplit("\n", 1)[0] + "\n…"
+
+        await interaction.followup.send(
+            embed=EmbedFactory.info(f"Match {ids[0]}", text),
+            ephemeral=True,
+        )
+
+    # --------------------------------------------------
+    # PROFILE
+    # --------------------------------------------------
+
+    @app_commands.command(
+        name="tournament-profile",
+        description="A player's tournament record and performance.",
+    )
+    @app_commands.describe(
+        player="osu! username (leave empty for yourself).",
+    )
+    async def tournament_profile(
+        self,
+        interaction: discord.Interaction,
+        player: str | None = None,
+    ) -> None:
+        if player:
+            found = importer.find_player(player)
+
+            if found is None:
+                await interaction.response.send_message(
+                    embed=EmbedFactory.info(
+                        "No Tournament Profile",
+                        f"I have no tournament history for "
+                        f"**{player}** yet.",
+                    ),
+                    ephemeral=True,
+                )
+                return
+
+            osu_id, username = found["osu_id"], found["osu_username"]
+
+        else:
+            account = db.get_linked_account(interaction.user.id)
+
+            if account is None:
+                await interaction.response.send_message(
+                    embed=EmbedFactory.error(
+                        "Not Linked",
+                        "Link your osu! account with `/link`, or give "
+                        "an osu! username.",
+                    ),
+                    ephemeral=True,
+                )
+                return
+
+            osu_id, username = account["osu_id"], account["osu_username"]
+
+        profile = stats.build_profile(osu_id, username)
+
+        if profile is None:
+            await interaction.response.send_message(
+                embed=EmbedFactory.info(
+                    "No Tournament Profile",
+                    f"I have no tournament history for "
+                    f"**{username}** yet.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.send_message(
+            embed=self.profile_embed(profile),
+        )
+
+    @staticmethod
+    def profile_embed(profile: stats.Profile) -> discord.Embed:
+        embed = discord.Embed(
+            title=f"🏆 Tournament Profile — {profile.username}",
+            url=f"https://osu.ppy.sh/users/{profile.osu_id}",
+            color=discord.Color.gold(),
+        )
+        embed.set_thumbnail(url=f"https://a.ppy.sh/{profile.osu_id}")
+
+        def pct(value: float | None) -> str:
+            return f"{value * 100:.0f}%" if value is not None else "—"
+
+        overview = [f"**{profile.tournaments}** tournament(s)"]
+
+        if profile.titles:
+            overview.append(f"🥇 **{profile.titles}** title(s)")
+
+        if profile.matches:
+            record = (
+                f"**{profile.wins}W–{profile.losses}L** in "
+                f"{profile.matches} match(es)"
+            )
+
+            if profile.win_rate is not None:
+                record += f" ({pct(profile.win_rate)})"
+
+            overview.append(record)
+
+        if profile.maps_decided:
+            overview.append(
+                f"Maps won: **{profile.maps_won}/"
+                f"{profile.maps_decided}** "
+                f"({pct(profile.map_win_rate)})"
+            )
+
+        embed.add_field(
+            name="Overview",
+            value="\n".join(overview),
+            inline=True,
+        )
+
+        performance = [f"Maps played: **{profile.maps_played}**"]
+
+        if profile.accuracy is not None:
+            performance.append(f"Average accuracy: **{profile.accuracy:.2f}%**")
+
+        if profile.index is not None:
+            performance.append(
+                f"Score vs lobby average: **{profile.index * 100:.0f}%**"
+            )
+
+        embed.add_field(
+            name="Performance",
+            value="\n".join(performance),
+            inline=True,
+        )
+
+        if profile.best_finish:
+            embed.add_field(
+                name="Best finish",
+                value=profile.best_finish,
+                inline=False,
+            )
+
+        mod_lines = []
+
+        for category, mod_stats in sorted(
+            profile.by_mods.items(),
+            key=lambda item: -item[1].maps,
+        )[:6]:
+            line = f"`{category}` — {mod_stats.maps} map(s)"
+
+            if mod_stats.index is not None:
+                line += f", {mod_stats.index * 100:.0f}% of lobby avg"
+
+            mod_lines.append(line)
+
+        if mod_lines:
+            embed.add_field(
+                name="By mods",
+                value="\n".join(mod_lines),
+                inline=False,
+            )
+
+        if profile.best_maps:
+            embed.add_field(
+                name="Best maps (vs the lobby)",
+                value="\n".join(
+                    f"[{item.beatmap_id}]"
+                    f"(https://osu.ppy.sh/b/{item.beatmap_id}) "
+                    f"`{item.mods}` — {item.index * 100:.0f}% "
+                    f"({item.score:,})"
+                    for item in profile.best_maps
+                ),
+                inline=False,
+            )
+
+        if profile.recent:
+            embed.add_field(
+                name="Recent tournaments",
+                value="\n".join(profile.recent),
+                inline=False,
+            )
+
+        embed.set_footer(
+            text="Score vs lobby average: your score divided by the "
+            "average of every passing score on the same map "
+            "(100% = lobby average)."
+        )
+
+        return embed
 
     # --------------------------------------------------
     # PINGS (everyone, opt-in)

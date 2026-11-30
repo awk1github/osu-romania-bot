@@ -151,6 +151,8 @@ Discord Bot/
 | `/tournament following` | List the active tournaments you follow. |
 | `/tournament refresh` | Re-render a tournament's posts and hub boards, e.g. to add the buttons to an older post (staff of the bracket(s) and administrators). |
 | `/tournament import` | Import a past tournament from its public Google Sheet: the bot reads every mp link in the sheet, fetches the matches from the osu! API and saves the ones with Romanian players as tournament history (Administrator only; needs `GOOGLE_API_KEY` in `.env`). Stage names (Round of 16, Semifinals, ...) are read from headings in the sheet, and the field size is guessed from them; pass `teams` to set it yourself. Safe to run again on the same tournament. |
+| `/tournament inspect` | Show how the bot reads an osu! match (players, countries, sides, scores, and why it was kept or skipped) to debug imports (Administrator only). |
+| `/tournament-profile` | A player's tournament profile: tournaments, titles, match and map record, accuracy, score versus the lobby average, results by mod, best maps and best finish. |
 | `/tournament history` | Show the tournaments (imported and hosted) a player has played in, with their match record. |
 
 Tournament posts carry buttons:

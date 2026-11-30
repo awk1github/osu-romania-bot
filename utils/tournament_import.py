@@ -528,16 +528,27 @@ def summarize_match(
             totals = {"a": 0, "b": 0}
             present = set()
 
-            for row in game.scores:
+            # If the data says nobody passed (a quirk of some
+            # lobbies), count every score instead of none.
+            counted = [row for row in game.scores if row.passed] or (
+                game.scores
+            )
+
+            for row in counted:
                 side = sides.get(row.osu_id)
 
-                if side and row.passed:
+                if side:
                     totals[side] += row.score
                     present.add(side)
 
             if present == {"a", "b"} and totals["a"] != totals["b"]:
                 game.winner = "a" if totals["a"] > totals["b"] else "b"
                 points[game.winner] += 1
+
+    # No game had a decided winner (sides unknown, or only one side
+    # scored): the result is unknown, not 0-0.
+    if not is_qualifier and not any(game.winner for game in games):
+        points = {"a": None, "b": None}
 
     # ---- people ---------------------------------------------------
 
@@ -607,6 +618,92 @@ def known_player_ids() -> set[int]:
         ).fetchall()
 
     return {row["osu_id"] for row in rows}
+
+
+def explain_match(
+    data: dict[str, Any],
+    known_ids: set[int] | frozenset[int] = frozenset(),
+) -> list[str]:
+    """
+    A readable account of how a match is read, to find out why a
+    match was skipped or why a result looks wrong.
+    """
+
+    info = data.get("match") or {}
+    users = {user["id"]: user for user in data.get("users") or []}
+    events = data.get("events") or []
+
+    lines = [
+        f"**{info.get('name') or '(no name)'}** — {len(events)} events, "
+        f"{len(users)} users"
+    ]
+
+    games = [event["game"] for event in events if event.get("game")]
+    finished = [game for game in games if game.get("end_time")]
+
+    lines.append(
+        f"Games: {len(games)} ({len(finished)} finished)"
+    )
+
+    countries: set[str] = set()
+
+    for game in finished[:12]:
+        parts = []
+
+        for raw in (game.get("scores") or [])[:10]:
+            user = users.get(raw.get("user_id")) or {}
+            country = user.get("country_code") or "?"
+            countries.add(country)
+            team = (raw.get("match") or {}).get("team") or "-"
+            failed = "" if _score_passed(raw) else " (failed)"
+
+            parts.append(
+                f"{user.get('username', raw.get('user_id'))}"
+                f" [{country}] {team} {raw.get('score')}{failed}"
+            )
+
+        lines.append(
+            f"• `{game.get('team_type')}` "
+            f"mode `{game.get('mode_int', game.get('mode'))}` "
+            f"map {game.get('beatmap_id')}: " + "; ".join(parts)
+        )
+
+    if len(finished) > 12:
+        lines.append(f"… and {len(finished) - 12} more games")
+
+    summary = summarize_match(
+        data,
+        stage="inspect",
+        known_ids=known_ids,
+    )
+
+    if summary is None:
+        if not finished:
+            reason = "no finished games"
+        elif HOME_COUNTRY not in countries and not known_ids:
+            reason = (
+                "no Romanian player scored (countries seen: "
+                f"{', '.join(sorted(countries)) or 'none'})"
+            )
+        else:
+            reason = (
+                "no player who scored is Romanian or known to the "
+                "bot, or the games are not osu!standard"
+            )
+
+        lines.append(f"**Result: skipped — {reason}.**")
+    else:
+        result = (
+            "unknown"
+            if summary.points_a is None
+            else f"{summary.points_a}-{summary.points_b}"
+        )
+        lines.append(
+            f"**Result: kept** as `{summary.kind}`, score {result}, "
+            f"teams {summary.team_a or '?'} vs {summary.team_b or '?'}."
+        )
+
+    return lines
 
 
 def is_qualifier_tab(tab: str) -> bool:
