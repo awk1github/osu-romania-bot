@@ -98,27 +98,108 @@ def _build_floors() -> list[tuple[int, str]]:
 TIER_FLOORS = _build_floors()
 
 
-def tier_of(rating: int, provisional: bool = False) -> str:
+# Share of the established Romanian players in each tier, lowest
+# first. Tiers follow the actual players of the scene instead of a
+# fixed scale: 1000 is just the average of the scores the bot has,
+# and a pool full of 4 digit players puts a decent player near it.
+TIER_SHARES = [
+    ("Bronze", 24),
+    ("Silver", 21),
+    ("Gold", 18),
+    ("Platinum", 14),
+    ("Diamond", 10),
+    ("Master", 8),
+]  # Grandmaster is whoever is left: the top 5%
+
+# Below this many established players the fixed scale above is used.
+MIN_PLAYERS_FOR_PERCENTILES = 20
+
+
+def percentile_floors(values: list[int]) -> list[tuple[int, str]]:
+    """
+    Tier floors from the ratings of established players: every tier
+    gets its share of them, split into four equal divisions.
+    """
+
+    ordered = sorted(values)
+    count = len(ordered)
+    floors: list[tuple[int, str]] = [(-10**9, "Bronze 1")]
+    done = 0.0
+
+    for name, share in TIER_SHARES:
+        for division in range(1, DIVISIONS + 1):
+            if name == "Bronze" and division == 1:
+                done += share / DIVISIONS
+                continue
+
+            index = min(count - 1, int(count * done / 100))
+            floor = ordered[index]
+
+            if floors and floor < floors[-1][0]:
+                floor = floors[-1][0]
+
+            floors.append((floor, f"{name} {division}"))
+            done += share / DIVISIONS
+
+    floors.append(
+        (max(ordered[min(count - 1, int(count * done / 100))], floors[-1][0]),
+         GRANDMASTER[0])
+    )
+
+    return floors
+
+
+def current_floors() -> list[tuple[int, str]]:
+    """The tier floors in use (percentile based once there is data)."""
+
+    return _cache.get("floors") or TIER_FLOORS  # type: ignore[return-value]
+
+
+def tier_of(
+    rating: int,
+    provisional: bool = False,
+    floors: list[tuple[int, str]] | None = None,
+) -> str:
     if provisional:
         return UNRANKED
 
-    name = TIER_FLOORS[0][1]
+    floors = floors or current_floors()
+    name = floors[0][1]
 
-    for floor, label in TIER_FLOORS:
+    for floor, label in floors:
         if rating >= floor:
             name = label
 
     return name
 
 
-def next_tier_of(rating: int) -> tuple[str, int] | None:
+def next_tier_of(
+    rating: int,
+    floors: list[tuple[int, str]] | None = None,
+) -> tuple[str, int] | None:
     """(name, points still needed) of the next division, if any."""
 
-    for floor, label in TIER_FLOORS:
+    for floor, label in floors or current_floors():
         if rating < floor:
             return label, floor - rating
 
     return None
+
+
+def tier_starts(
+    floors: list[tuple[int, str]] | None = None,
+) -> list[tuple[str, int]]:
+    """(tier name, rating where its first division starts)."""
+
+    result = []
+
+    for floor, label in floors or current_floors():
+        name = label.split(" ")[0]
+
+        if label.endswith((" 1", "Grandmaster")) and name != "Bronze":
+            result.append((name, floor))
+
+    return result
 
 
 # --------------------------------------------------
@@ -372,6 +453,24 @@ def load_rows(
         ]
 
 
+def _floors_for(fitted: Ratings) -> list[tuple[int, str]]:
+    """Percentile floors from established Romanian players, if enough."""
+
+    names = romanian_names()
+    established = [
+        r.rating
+        for osu_id, r in fitted.by_player.items()
+        if osu_id in names
+        and not r.provisional
+        and r.scores >= LEADERBOARD_MIN_SCORES
+    ]
+
+    if len(established) < MIN_PLAYERS_FOR_PERCENTILES:
+        return TIER_FLOORS
+
+    return percentile_floors(established)
+
+
 def ratings() -> Ratings:
     """All ratings; refitted only when the stored scores changed."""
 
@@ -384,8 +483,10 @@ def ratings() -> Ratings:
         )
 
     if _cache["key"] != key:
-        _cache["ratings"] = fit(load_rows())
+        fitted = fit(load_rows())
+        _cache["ratings"] = fitted
         _cache["key"] = key
+        _cache["floors"] = _floors_for(fitted)
 
     return _cache["ratings"]  # type: ignore[return-value]
 

@@ -1790,11 +1790,16 @@ class SkillView(discord.ui.View):
             "they are Unranked and shown with a `*`.\n\n"
             "**The scale**\n"
             f"{skill.CENTER} is the average player and "
-            f"{skill.SPREAD} points is one standard deviation. Every tier "
-            "has four divisions of 25 points (1 lowest, 4 highest): "
-            "Bronze up to 899, Silver from 900, Gold 1000, Platinum 1100, "
-            "Diamond 1200, Master 1300, then Grandmaster from 1400 "
-            "(no divisions).\n\n"
+            f"{skill.SPREAD} points is one standard deviation. Tiers follow "
+            "the Romanian players themselves: of the rated players, "
+            "roughly the lowest 24% are Bronze, then Silver 21%, Gold "
+            "18%, Platinum 14%, Diamond 10%, Master 8% and the top 5% "
+            "Grandmaster. Every tier has four divisions (1 lowest, 4 "
+            "highest). Current starts: "
+            + ", ".join(
+                f"{name} {floor}" for name, floor in skill.tier_starts()
+            )
+            + ".\n\n"
             "**Valid scores only**\n"
             "Only scores set with NoFail and ScoreV2 count, as in "
             "tournaments. Anything else, or an impossible score, is "
