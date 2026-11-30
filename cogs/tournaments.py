@@ -1548,12 +1548,14 @@ class Tournaments(commands.Cog):
     @app_commands.describe(
         sheet_url="Public Google Sheet of the tournament (mp links inside).",
         name="Tournament name, e.g. 6 Digit World Cup 2025.",
+        teams="Number of teams, if the sheet's stages don't show it.",
     )
     async def import_sheet(
         self,
         interaction: discord.Interaction,
         sheet_url: str,
         name: app_commands.Range[str, 3, 100],
+        teams: int | None = None,
     ) -> None:
         member = interaction.user
         guild = interaction.guild
@@ -1567,6 +1569,16 @@ class Tournaments(commands.Cog):
                 embed=EmbedFactory.error(
                     "No Permission",
                     "Only administrators can import tournaments.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if teams is not None and not 2 <= teams <= 512:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Invalid Size",
+                    "`teams` must be between 2 and 512.",
                 ),
                 ephemeral=True,
             )
@@ -1607,6 +1619,7 @@ class Tournaments(commands.Cog):
                     sheet_url,
                     name,
                     api_key,
+                    teams,
                 )
             except importer.SheetImportError as error:
                 embed = EmbedFactory.error("Import Failed", str(error))
@@ -1643,6 +1656,7 @@ class Tournaments(commands.Cog):
         sheet_url: str,
         name: str,
         api_key: str,
+        teams: int | None = None,
     ) -> discord.Embed:
         sheet_id = importer.parse_sheet_id(sheet_url)
         title, links = await importer.read_sheet(sheet_id, api_key)
@@ -1663,7 +1677,8 @@ class Tournaments(commands.Cog):
         skipped = 0
         failed: list[int] = []
 
-        for index, (tab, match_id) in enumerate(links, start=1):
+        for index, link in enumerate(links, start=1):
+            tab, stage, match_id = link
             if index % 20 == 0:
                 try:
                     await interaction.edit_original_response(
@@ -1688,8 +1703,11 @@ class Tournaments(commands.Cog):
 
             summary = importer.summarize_match(
                 data,
-                stage=tab,
-                qualifier=importer.is_qualifier_tab(tab),
+                stage=stage,
+                qualifier=(
+                    importer.is_qualifier_tab(tab)
+                    or stage == importer.QUALIFIERS
+                ),
                 known_ids=known,
             )
 
@@ -1726,7 +1744,19 @@ class Tournaments(commands.Cog):
             )
         )
 
-        stats = importer.store_matches(tournament_id, summaries)
+        stage_counts: dict[str, int] = {}
+
+        for link in links:
+            stage_counts[link.stage] = (
+                stage_counts.get(link.stage, 0) + 1
+            )
+
+        stats = importer.store_matches(
+            tournament_id,
+            summaries,
+            stage_counts,
+            teams,
+        )
 
         lines = [
             f"**{name}** is tournament **#{tournament_id}** "
@@ -1746,6 +1776,33 @@ class Tournaments(commands.Cog):
             lines.append(
                 f"• ⚠️ Could not fetch **{len(failed)}**: "
                 f"{shown}{more}. Run the import again to retry."
+            )
+
+        if stats["teams"]:
+            lines.append(
+                f"• Field size: **{stats['teams']}** "
+                + (
+                    "(guessed from the stage names; pass `teams` if "
+                    "this is wrong)"
+                    if stats["teams_estimated"]
+                    else ""
+                )
+            )
+
+        unknown = {
+            stage: count
+            for stage, count in stage_counts.items()
+            if importer.normalize_stage(stage) is None
+        }
+
+        if unknown:
+            shown = ", ".join(
+                f"{stage} ({count})" for stage, count in unknown.items()
+            )
+            lines.append(
+                "• ⚠️ No stage names found in: "
+                f"{shown}. Those matches show the tab name as their "
+                "stage."
             )
 
         lines.append("")
@@ -1825,6 +1882,14 @@ class Tournaments(commands.Cog):
 
             if item.team:
                 parts.append(item.team)
+
+            if item.placement in (1, 2):
+                parts.append("🥇 Winner" if item.placement == 1 else "🥈 Runner-up")
+            elif item.round_reached:
+                parts.append(
+                    f"reached {item.round_reached}"
+                    + (f" of {item.teams} teams" if item.teams else "")
+                )
 
             if item.matches:
                 parts.append(

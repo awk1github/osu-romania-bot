@@ -11,10 +11,12 @@ Nothing in this module imports discord.
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
+from typing import NamedTuple
 from datetime import datetime, timezone
 from typing import Any
 
@@ -71,33 +73,132 @@ def extract_match_ids(text: str | None) -> list[int]:
     return [int(found) for found in MATCH_LINK.findall(text)]
 
 
+class FoundLink(NamedTuple):
+    tab: str
+    stage: str
+    match_id: int
+
+
+# ---- stages ----------------------------------------------------------
+
+QUALIFIERS = "Qualifiers"
+
+_STAGE_FIXED = [
+    (re.compile(r"grand\s*-?\s*finals?|gf"), "Grand Finals", 90),
+    (re.compile(r"finals?"), "Finals", 80),
+    (re.compile(r"semi\s*-?\s*finals?|sf"), "Semifinals", 70),
+    (re.compile(r"quarter\s*-?\s*finals?|qf"), "Quarterfinals", 60),
+    (re.compile(r"qualifiers?|quals?"), QUALIFIERS, 10),
+    (re.compile(r"group\s*stage|groups?"), "Group Stage", 30),
+    (
+        re.compile(r"play\s*-?\s*ins?|play\s*-?\s*offs?"),
+        "Play-ins",
+        40,
+    ),
+    # A bare "Loser" cell is a column value (double elimination
+    # sheets mark each match Winner/Loser), not a stage heading.
+    (
+        re.compile(r"(?:losers?|lower)\s*(?:bracket|stage|round)"),
+        "Loser Bracket",
+        40,
+    ),
+]
+_STAGE_ROUND = re.compile(
+    r"(?:round\s*of|ro|top)\s*-?\s*(\d{1,3})"
+)
+_STAGE_FILLER = re.compile(r"\b(?:stage|bracket|round|matches)\b")
+
+
+def normalize_stage(text: str | None) -> tuple[str, int] | None:
+    """
+    Recognise a stage heading: 'Round of 16', 'RO16', 'Quarterfinals',
+    'GRAND FINALS'... Returns (canonical name, rank), where a higher
+    rank is a later stage. Only a cell that is *just* a stage name
+    counts, so a team called 'Finals Fighters' is not mistaken for one.
+    """
+
+    if not text or len(text) > 40:
+        return None
+
+    cleaned = re.sub(r"[^a-z0-9 \-]", " ", text.lower())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+
+    if not cleaned:
+        return None
+
+    round_match = _STAGE_ROUND.fullmatch(cleaned)
+
+    if round_match:
+        size = int(round_match.group(1))
+
+        if size >= 2:
+            # Round of 8 ranks with the quarterfinals, 4 with the
+            # semifinals, and so on.
+            return f"Round of {size}", round(66 - 2 * math.log2(size))
+
+        return None
+
+    for pattern, name, rank in _STAGE_FIXED:
+        if pattern.fullmatch(cleaned):
+            return name, rank
+
+    # 'Winners bracket', 'Main stage'... : strip filler and retry
+    # once for headings like 'Semifinals bracket'.
+    stripped = _STAGE_FILLER.sub("", cleaned).strip()
+
+    if stripped and stripped != cleaned:
+        for pattern, name, rank in _STAGE_FIXED:
+            if pattern.fullmatch(stripped):
+                return name, rank
+
+    return None
+
+
+def stage_rank(stage: str | None) -> int:
+    found = normalize_stage(stage)
+
+    return found[1] if found else 0
+
+
 def links_from_cells(
-    tabs: Iterable[tuple[str, Iterable[Iterable[str | None]]]],
-) -> list[tuple[str, int]]:
+    tabs: Iterable[tuple[str, Iterable[str | None]]],
+) -> list[FoundLink]:
     """
     Find match ids in a sheet.
 
-    `tabs` is (tab name, rows) where each row is an iterable of cell
-    texts (a cell can contribute several strings: its visible text,
-    its hyperlink target, its formula). Returns (tab, match id) pairs,
-    each id once, in the order they appear.
+    `tabs` is (tab name, cell texts in reading order: row by row,
+    left to right). A cell can contribute several strings (its
+    visible text, its hyperlink target, its formula). Returns each id
+    once, in order, with its tab and its stage: the last stage heading
+    seen before it on that tab, or the tab name when the tab has none.
     """
 
     seen: set[int] = set()
-    found: list[tuple[str, int]] = []
+    found: list[FoundLink] = []
 
-    for tab, rows in tabs:
-        for row in rows:
-            for text in row:
-                for match_id in extract_match_ids(text):
-                    if match_id not in seen:
-                        seen.add(match_id)
-                        found.append((tab, match_id))
+    for tab, texts in tabs:
+        stage = None
+
+        if is_qualifier_tab(tab):
+            stage = QUALIFIERS
+
+        for text in texts:
+            heading = normalize_stage(text)
+
+            if heading:
+                stage = heading[0]
+
+            for match_id in extract_match_ids(text):
+                if match_id not in seen:
+                    seen.add(match_id)
+                    found.append(
+                        FoundLink(tab, stage or tab, match_id)
+                    )
 
     return found
 
 
-def links_from_grid(payload: dict[str, Any]) -> list[tuple[str, int]]:
+def links_from_grid(payload: dict[str, Any]) -> list[FoundLink]:
     """Parse a Google Sheets API response (includeGridData=true)."""
 
     tabs = []
@@ -110,12 +211,14 @@ def links_from_grid(payload: dict[str, Any]) -> list[tuple[str, int]]:
             for row in data.get("rowData") or []:
                 for cell in row.get("values") or []:
                     entered = cell.get("userEnteredValue") or {}
-                    cells.append(
+                    # Visible text first, so a heading in the same cell
+                    # as a link applies to it.
+                    cells.extend(
                         [
-                            cell.get("hyperlink"),
                             cell.get("formattedValue"),
                             entered.get("stringValue"),
                             entered.get("formulaValue"),
+                            cell.get("hyperlink"),
                         ]
                     )
 
@@ -127,7 +230,7 @@ def links_from_grid(payload: dict[str, Any]) -> list[tuple[str, int]]:
 async def read_sheet(
     sheet_id: str,
     api_key: str,
-) -> tuple[str, list[tuple[str, int]]]:
+) -> tuple[str, list[FoundLink]]:
     """Download a public sheet and return (title, [(tab, match id)])."""
 
     url = f"https://sheets.googleapis.com/v4/spreadsheets/{sheet_id}"
@@ -565,17 +668,56 @@ def create_imported(
     return tournament_id
 
 
+def estimate_teams(stage_counts: dict[str, int]) -> int | None:
+    """
+    Size of the main bracket, from the stage names in the sheet:
+    'Round of 32' means 32 teams, a sheet that starts at the
+    quarterfinals has 8, and so on. A field with a play-in or loser
+    bracket in front is bigger than this; pass the real size to the
+    import in that case.
+    """
+
+    sizes = []
+
+    for stage in stage_counts:
+        found = normalize_stage(stage)
+
+        if not found:
+            continue
+
+        name = found[0]
+
+        if name.startswith("Round of "):
+            sizes.append(int(name.removeprefix("Round of ")))
+        elif name == "Quarterfinals":
+            sizes.append(8)
+        elif name == "Semifinals":
+            sizes.append(4)
+        elif name in ("Finals", "Grand Finals"):
+            sizes.append(2)
+
+    return max(sizes) if sizes else None
+
+
 def store_matches(
     tournament_id: int,
     summaries: list[MatchSummary],
-) -> dict[str, int]:
+    stage_counts: dict[str, int] | None = None,
+    teams: int | None = None,
+) -> dict[str, Any]:
     """
     Save matches (replacing any earlier copy of the same match), add
     the Romanian players to the lineup, and fix up the tournament's
     dates and team size. Returns counts.
     """
 
-    stats = {"matches": 0, "games": 0, "players": 0}
+    stats: dict[str, Any] = {
+        "matches": 0,
+        "games": 0,
+        "players": 0,
+        "teams": None,
+        "teams_estimated": False,
+    }
 
     with db.connect() as connection:
         for match in summaries:
@@ -707,6 +849,40 @@ def store_matches(
                     ),
                 )
 
+        if stage_counts is not None:
+            connection.execute(
+                "DELETE FROM tournament_stages WHERE tournament_id = ?",
+                (tournament_id,),
+            )
+            connection.executemany(
+                """
+                INSERT INTO tournament_stages (
+                    tournament_id, stage, matches
+                )
+                VALUES (?, ?, ?)
+                """,
+                [
+                    (tournament_id, stage, count)
+                    for stage, count in stage_counts.items()
+                ],
+            )
+
+        _set_results(connection, tournament_id, stage_counts or {})
+
+        size = teams
+        stats["teams_estimated"] = size is None
+
+        if size is None and stage_counts:
+            size = estimate_teams(stage_counts)
+
+        if size is not None:
+            connection.execute(
+                "UPDATE tournaments SET teams = ? WHERE id = ?",
+                (size, tournament_id),
+            )
+
+        stats["teams"] = size
+
         connection.execute(
             """
             UPDATE tournaments
@@ -737,6 +913,72 @@ def store_matches(
         connection.commit()
 
     return stats
+
+
+def _set_results(
+    connection: sqlite3.Connection,
+    tournament_id: int,
+    stage_counts: dict[str, int],
+) -> None:
+    """
+    Fill in round_reached (the latest stage each Romanian player
+    played in) and, when the final was played, the placements.
+    """
+
+    rows = connection.execute(
+        """
+        SELECT p.osu_id, p.side, m.stage, m.points_a, m.points_b
+        FROM tournament_match_players p
+        JOIN tournament_matches m ON m.id = p.match_id
+        WHERE m.tournament_id = ?
+          AND m.kind = 'match'
+          AND p.country_code = ?
+        """,
+        (tournament_id, HOME_COUNTRY),
+    ).fetchall()
+
+    best: dict[int, tuple[int, str]] = {}
+    placements: dict[int, int] = {}
+
+    final_stage = (
+        "Grand Finals" if "Grand Finals" in stage_counts else "Finals"
+    )
+
+    for row in rows:
+        rank = stage_rank(row["stage"])
+
+        if row["osu_id"] not in best or rank > best[row["osu_id"]][0]:
+            best[row["osu_id"]] = (rank, row["stage"])
+
+        if (
+            row["stage"] == final_stage
+            and row["side"]
+            and row["points_a"] is not None
+            and row["points_a"] != row["points_b"]
+        ):
+            mine = row["points_a"] if row["side"] == "a" else row["points_b"]
+            theirs = row["points_b"] if row["side"] == "a" else row["points_a"]
+            placements[row["osu_id"]] = 1 if mine > theirs else 2
+
+    for osu_id, (rank, stage) in best.items():
+        if rank == 0:
+            # Not a recognised stage name (a tab name): not useful
+            # as "round reached".
+            continue
+
+        connection.execute(
+            """
+            UPDATE tournament_entries
+            SET round_reached = ?, placement = ?
+            WHERE tournament_id = ? AND osu_id = ?
+            """,
+            (
+                stage,
+                placements.get(osu_id),
+                tournament_id,
+                osu_id,
+            ),
+        )
 
 
 # ---- history -------------------------------------------------------
@@ -772,6 +1014,9 @@ class HistoryItem:
     wins: int = 0
     losses: int = 0
     qualifier: bool = False
+    round_reached: str | None = None
+    placement: int | None = None
+    teams: int | None = None
 
 
 def player_history(osu_id: int) -> list[HistoryItem]:
@@ -785,7 +1030,7 @@ def player_history(osu_id: int) -> list[HistoryItem]:
     with db.connect() as connection:
         rows = connection.execute(
             """
-            SELECT t.id, t.name, t.imported,
+            SELECT t.id, t.name, t.imported, t.teams,
                    m.kind, m.played_at, m.points_a, m.points_b,
                    m.team_a, m.team_b, p.side
             FROM tournament_match_players p
@@ -799,8 +1044,8 @@ def player_history(osu_id: int) -> list[HistoryItem]:
 
         entries = connection.execute(
             """
-            SELECT t.id, t.name, t.imported, t.start_date,
-                   e.team_name
+            SELECT t.id, t.name, t.imported, t.start_date, t.teams,
+                   e.team_name, e.round_reached, e.placement
             FROM tournament_entries e
             JOIN tournaments t ON t.id = e.tournament_id
             WHERE e.osu_id = ?
@@ -818,6 +1063,7 @@ def player_history(osu_id: int) -> list[HistoryItem]:
                 imported=bool(row["imported"]),
                 first_played=row["played_at"],
                 team=None,
+                teams=row["teams"],
             ),
         )
 
@@ -851,9 +1097,12 @@ def player_history(osu_id: int) -> list[HistoryItem]:
                 imported=bool(row["imported"]),
                 first_played=row["start_date"],
                 team=row["team_name"],
+                teams=row["teams"],
             ),
         )
         item.team = item.team or row["team_name"]
+        item.round_reached = row["round_reached"]
+        item.placement = row["placement"]
 
     return sorted(
         items.values(),

@@ -171,7 +171,10 @@ def ensure_tables() -> None:
         _add_missing_columns(
             connection,
             "tournaments",
-            {"imported": "INTEGER NOT NULL DEFAULT 0"},
+            {
+                "imported": "INTEGER NOT NULL DEFAULT 0",
+                "teams": "INTEGER",
+            },
         )
         _add_missing_columns(
             connection,

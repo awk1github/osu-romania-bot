@@ -155,7 +155,9 @@ CREATE TABLE IF NOT EXISTS tournaments (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     -- 1 for tournaments added with /tournament import (history of
     -- tournaments that were not hosted through the bot).
-    imported INTEGER NOT NULL DEFAULT 0
+    imported INTEGER NOT NULL DEFAULT 0,
+    -- Size of the field (teams or players), when known.
+    teams INTEGER
 );
 
 -- A tournament can be announced in several channels (one per rank
@@ -201,6 +203,16 @@ CREATE TABLE IF NOT EXISTS tournament_matches (
     points_a INTEGER,
     points_b INTEGER,
     UNIQUE (tournament_id, mp_id)
+);
+
+-- How many matches the sheet lists per stage (all teams, not just
+-- the Romanian ones). Used to work out the size of a tournament.
+CREATE TABLE IF NOT EXISTS tournament_stages (
+    tournament_id INTEGER NOT NULL
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    stage TEXT NOT NULL,
+    matches INTEGER NOT NULL,
+    PRIMARY KEY (tournament_id, stage)
 );
 
 -- The players who actually played in a match. side is 'a' or 'b'
