@@ -1923,12 +1923,24 @@ class SkillView(discord.ui.View):
                         f"Beatmap {item.beatmap_id}"
                     )
 
-            where = await asyncio.to_thread(
-                skill.score_context,
+            source = await asyncio.to_thread(
+                skill.score_source,
                 self.osu_id,
                 item.beatmap_id,
                 item.score,
             )
+            where = None
+
+            if source:
+                where = source.tournament
+                url = skill.match_url(source.mp_id)
+
+                if source.stage:
+                    where += f" · {source.stage}"
+
+                if url:
+                    where += f" · [match]({url})"
+
             lines.append(
                 f"**{index}.** "
                 f"[{self._titles[item.beatmap_id][:70]}]"
@@ -1987,6 +1999,13 @@ class SkillView(discord.ui.View):
             "tournaments. Anything else, an impossible score, or a "
             "map outside the tournament's mappool (a warmup) is "
             "ignored everywhere.\n\n"
+            "**Checking every score**\n"
+            "**Every score** lists each stored score with its match link "
+            "and its points: how far that score moved the rating "
+            "compared with a typical score of the field (the rating is "
+            f"{skill.CENTER} plus the sum of all points, minus the "
+            "average player's offset). **Score file (.txt)** has the "
+            "same list as a file.\n\n"
             "**Your numbers**\n"
             f"Rating {skill.rating_text(self.rating)} ± {info.margin}: the "
             "true value is within that range about two times out of "
@@ -2017,6 +2036,210 @@ class SkillView(discord.ui.View):
     @discord.ui.button(label="How it works", style=discord.ButtonStyle.secondary)
     async def show_explain(self, interaction, button) -> None:
         await self._swap(interaction, self.explain())
+
+    @discord.ui.button(
+        label="Every score",
+        emoji="🔎",
+        style=discord.ButtonStyle.secondary,
+        row=1,
+    )
+    async def show_ledger(self, interaction, button) -> None:
+        await interaction.response.defer(ephemeral=True)
+        rows = await asyncio.to_thread(
+            skill.score_ledger, self.everyone, self.osu_id
+        )
+        view = LedgerView(
+            self.username, self.osu_id, self.everyone, rows,
+            interaction.user.id,
+        )
+        await interaction.followup.send(
+            embed=await view.embed(), view=view, ephemeral=True
+        )
+
+    @discord.ui.button(
+        label="Score file (.txt)",
+        emoji="📄",
+        style=discord.ButtonStyle.secondary,
+        row=1,
+    )
+    async def ledger_file(self, interaction, button) -> None:
+        await interaction.response.defer(ephemeral=True)
+        rows = await asyncio.to_thread(
+            skill.score_ledger, self.everyone, self.osu_id
+        )
+        titles = await map_titles(
+            list(dict.fromkeys(r.beatmap_id for r in rows))
+        )
+        text = skill.ledger_text(
+            self.username, self.everyone, self.osu_id, rows, titles
+        )
+        await interaction.followup.send(
+            content=(
+                f"**{len(rows)}** stored score(s) for "
+                f"**{self.username}**, each with its match link and what "
+                "it did to the rating:"
+            ),
+            file=discord.File(
+                io.BytesIO(text.encode("utf-8")),
+                filename=f"skill-scores-{self.osu_id}.txt",
+            ),
+            ephemeral=True,
+        )
+
+
+class LedgerView(discord.ui.View):
+    """Every score of a player with its match link and its effect."""
+
+    PER_PAGE = 6
+    SORTS = {
+        "new": "Newest first",
+        "gain": "Biggest gain",
+        "loss": "Biggest loss",
+        "off": "Not counted",
+    }
+
+    def __init__(self, username, osu_id, everyone, rows, owner_id) -> None:
+        super().__init__(timeout=600)
+        self.username = username
+        self.osu_id = osu_id
+        self.everyone = everyone
+        self.all_rows = rows
+        self.owner_id = owner_id
+        self.mode = "new"
+        self.page = 0
+        self.rows = rows
+        self.add_item(LedgerSort(self))
+        self._sync()
+
+    @property
+    def pages(self) -> int:
+        return max(1, -(-len(self.rows) // self.PER_PAGE))
+
+    def _sort(self) -> None:
+        rows = self.all_rows
+
+        if self.mode == "gain":
+            rows = sorted(
+                (r for r in rows if r.counted), key=lambda r: -r.points
+            )
+        elif self.mode == "loss":
+            rows = sorted(
+                (r for r in rows if r.counted), key=lambda r: r.points
+            )
+        elif self.mode == "off":
+            rows = [r for r in rows if not r.counted]
+
+        self.rows = rows
+        self.page = 0
+
+    def _sync(self) -> None:
+        self.first.disabled = self.previous.disabled = self.page <= 0
+        self.last.disabled = self.next.disabled = (
+            self.page >= self.pages - 1
+        )
+
+    async def interaction_check(self, interaction) -> bool:
+        if interaction.user.id == self.owner_id:
+            return True
+
+        await interaction.response.send_message(
+            "Open your own copy with **Every score**.", ephemeral=True
+        )
+
+        return False
+
+    async def embed(self) -> discord.Embed:
+        start = self.page * self.PER_PAGE
+        shown = self.rows[start : start + self.PER_PAGE]
+        titles = await map_titles(
+            list(dict.fromkeys(r.beatmap_id for r in shown))
+        )
+        blocks = []
+
+        for row in shown:
+            title = (titles.get(row.beatmap_id) or f"Beatmap {row.beatmap_id}")[:60]
+            url = skill.match_url(row.mp_id)
+            line = (
+                f"[{title}](https://osu.ppy.sh/b/{row.beatmap_id}) "
+                f"`{row.bucket}` · **{row.score:,}**\n"
+                f"*{row.tournament}"
+                + (f" · {row.stage}" if row.stage else "")
+                + (f" · [match]({url})" if url else "")
+                + "*\n"
+            )
+
+            if row.counted:
+                line += (
+                    f"**{row.points:+.2f} pts** · {row.vs_typical:+.0f}% vs "
+                    f"typical · {row.vs_expected:+.0f}% vs rating · "
+                    f"#{row.place} of {row.field}"
+                )
+            else:
+                line += f"⚪ {row.status}"
+
+            blocks.append(line)
+
+        totals = skill.ledger_totals(
+            self.everyone, self.osu_id, self.all_rows
+        )
+        footer = f"{self.SORTS[self.mode]} · page {self.page + 1}/{self.pages}"
+
+        if totals:
+            footer += (
+                f" · {skill.CENTER} {totals[0]:+.1f} {-totals[1]:+.1f} "
+                "= rating"
+            )
+
+        embed = EmbedFactory.info(
+            f"Every Score — {self.username}",
+            "\n\n".join(blocks) or "No scores in this view.",
+        )
+        embed.set_footer(text=footer)
+
+        return embed
+
+    async def _show(self, interaction, page: int) -> None:
+        self.page = min(max(page, 0), self.pages - 1)
+        self._sync()
+        await interaction.response.edit_message(
+            embed=await self.embed(), view=self
+        )
+
+    @discord.ui.button(label="⏮", style=discord.ButtonStyle.secondary, row=1)
+    async def first(self, interaction, button) -> None:
+        await self._show(interaction, 0)
+
+    @discord.ui.button(label="◀", style=discord.ButtonStyle.primary, row=1)
+    async def previous(self, interaction, button) -> None:
+        await self._show(interaction, self.page - 1)
+
+    @discord.ui.button(label="▶", style=discord.ButtonStyle.primary, row=1)
+    async def next(self, interaction, button) -> None:
+        await self._show(interaction, self.page + 1)
+
+    @discord.ui.button(label="⏭", style=discord.ButtonStyle.secondary, row=1)
+    async def last(self, interaction, button) -> None:
+        await self._show(interaction, self.pages - 1)
+
+
+class LedgerSort(discord.ui.Select):
+    def __init__(self, view: "LedgerView") -> None:
+        self.ledger = view
+        super().__init__(
+            placeholder="Sort and filter…",
+            options=[
+                discord.SelectOption(label=label, value=key)
+                for key, label in LedgerView.SORTS.items()
+            ],
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        self.ledger.mode = self.values[0]
+        self.ledger._sort()
+        self.ledger._sync()
+        await interaction.response.edit_message(
+            embed=await self.ledger.embed(), view=self.ledger
+        )
 
 
 # --------------------------------------------------

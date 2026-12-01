@@ -729,13 +729,32 @@ def tournaments_played(osu_id: int) -> int:
     return int(row["n"] or 0)
 
 
-def score_context(osu_id: int, beatmap_id: int, score: int) -> str | None:
-    """Name of the tournament a score was set in."""
+MATCH_URL = "https://osu.ppy.sh/community/matches/{}"
+
+
+def match_url(mp_id: int | None) -> str | None:
+    """Link to a multiplayer lobby, so a score can be checked."""
+
+    return MATCH_URL.format(mp_id) if mp_id else None
+
+
+@dataclass(slots=True)
+class ScoreSource:
+    tournament: str
+    stage: str | None
+    mp_id: int | None
+    played_at: str | None
+
+
+def score_source(
+    osu_id: int, beatmap_id: int, score: int
+) -> ScoreSource | None:
+    """Where a score was set: tournament, stage and the match lobby."""
 
     with db.connect() as conn:
         row = conn.execute(
             """
-            SELECT t.name, m.stage
+            SELECT t.name, m.stage, m.mp_id, m.played_at
             FROM tournament_match_scores s
             JOIN tournament_matches m ON m.id = s.match_id
             JOIN tournaments t ON t.id = m.tournament_id
@@ -746,4 +765,235 @@ def score_context(osu_id: int, beatmap_id: int, score: int) -> str | None:
             (osu_id, beatmap_id, score - 1),
         ).fetchone()
 
-    return row["name"] if row else None
+    if row is None:
+        return None
+
+    return ScoreSource(
+        row["name"], row["stage"], row["mp_id"], row["played_at"]
+    )
+
+
+def score_context(osu_id: int, beatmap_id: int, score: int) -> str | None:
+    """Name of the tournament a score was set in."""
+
+    source = score_source(osu_id, beatmap_id, score)
+
+    return source.tournament if source else None
+
+
+# --------------------------------------------------
+# EVERY SCORE OF A PLAYER
+# --------------------------------------------------
+
+@dataclass(slots=True)
+class LedgerRow:
+    """One stored score and what it did (or did not do) to the rating."""
+
+    played_at: str | None
+    tournament: str
+    stage: str | None
+    mp_id: int | None
+    beatmap_id: int
+    bucket: str
+    mods: str
+    score: int
+    counted: bool
+    status: str
+    # Only for counted scores:
+    typical: int | None = None  # the typical score on this map and mod
+    vs_typical: float | None = None  # % above the typical score
+    vs_expected: float | None = None  # % above what the rating predicts
+    place: int | None = None
+    field: int | None = None
+    points: float | None = None  # rating points above a typical score
+
+
+def score_ledger(all_ratings: Ratings, osu_id: int) -> list[LedgerRow]:
+    """
+    Every score stored for a player, newest first, each with its
+    match and, when it counts, its share of the rating.
+
+    The rating is `CENTER + SPREAD * (skill - mean) / spread` and the
+    (shrunk) skill is the sum over the player's counted scores of
+    `ln(score) - map level`, divided by `scores + PRIOR_SCORES`. So a
+    score's `points` is exactly `SPREAD / spread * (ln(score) - level)
+    / (scores + PRIOR_SCORES)`: how many rating points that score adds
+    compared with a typical score on the map, which adds none.
+    """
+
+    rating = all_ratings.get(osu_id)
+
+    with db.connect() as conn:
+        valid = valid_sql(conn)
+        rows = conn.execute(
+            f"""
+            SELECT s.beatmap_id, s.mods, s.score, s.passed,
+                   ({valid}) AS is_valid,
+                   m.mp_id, m.stage, m.played_at, t.name AS tournament
+            FROM tournament_match_scores s
+            JOIN tournament_matches m ON m.id = s.match_id
+            JOIN tournaments t ON t.id = m.tournament_id
+            WHERE s.osu_id = ?
+            ORDER BY m.played_at DESC, m.mp_id DESC, s.game_id DESC
+            """,
+            (osu_id,),
+        ).fetchall()
+
+    best: dict[tuple[int, str], int] = {}
+
+    for row in rows:
+        if row["passed"] and row["is_valid"] and row["score"] > 0:
+            key = (row["beatmap_id"], mod_bucket(row["mods"]))
+            best[key] = max(best.get(key, 0), row["score"])
+
+    used: set[tuple[int, str]] = set()
+    ledger: list[LedgerRow] = []
+
+    for row in rows:
+        bucket = mod_bucket(row["mods"])
+        key = (row["beatmap_id"], bucket)
+        item = LedgerRow(
+            played_at=row["played_at"],
+            tournament=row["tournament"],
+            stage=row["stage"],
+            mp_id=row["mp_id"],
+            beatmap_id=row["beatmap_id"],
+            bucket=bucket,
+            mods=row["mods"] or "",
+            score=row["score"],
+            counted=False,
+            status="",
+        )
+
+        if not row["passed"] or row["score"] <= 0:
+            item.status = "failed: not counted"
+        elif not row["is_valid"]:
+            item.status = (
+                "not valid (needs NF and V2, a sane score, a pool map "
+                "in a match): not counted"
+            )
+        elif rating is None or key not in all_ratings.maps:
+            item.status = (
+                "map has fewer than "
+                f"{MIN_PLAYERS_PER_MAP} different players: not counted"
+            )
+        elif row["score"] < best[key] or key in used:
+            item.status = "not this player's best on the map: not counted"
+        else:
+            used.add(key)
+            players = all_ratings.maps[key]
+            value = math.log(row["score"])
+            level = all_ratings.levels[key]
+            residual = value - level
+            item.counted = True
+            item.status = "counted"
+            item.typical = round(math.exp(level))
+            item.vs_typical = (math.exp(residual) - 1) * 100
+            item.vs_expected = (
+                math.exp(residual - rating.skill) - 1
+            ) * 100
+            item.place = 1 + sum(
+                1 for v in players.values() if v > players.get(osu_id, value)
+            )
+            item.field = len(players)
+            item.points = (
+                SPREAD
+                / all_ratings.spread
+                * residual
+                / (rating.scores + PRIOR_SCORES)
+            )
+
+        ledger.append(item)
+
+    return ledger
+
+
+def ledger_totals(
+    all_ratings: Ratings, osu_id: int, rows: list[LedgerRow]
+) -> tuple[float, float] | None:
+    """(sum of the points of counted scores, the fixed offset): the
+    rating is CENTER + sum - offset, which lets anyone re-add it."""
+
+    if all_ratings.get(osu_id) is None:
+        return None
+
+    total = sum(r.points for r in rows if r.points is not None)
+    offset = SPREAD * all_ratings.mean / all_ratings.spread
+
+    return total, offset
+
+
+def ledger_text(
+    username: str,
+    all_ratings: Ratings,
+    osu_id: int,
+    rows: list[LedgerRow],
+    titles: dict[int, str] | None = None,
+) -> str:
+    """The whole ledger as text, one score per block with its links."""
+
+    titles = titles or {}
+    rating = all_ratings.get(osu_id)
+    counted = [r for r in rows if r.counted]
+    out = [
+        f"Skill rating ledger: {username} (osu! id {osu_id})",
+        "",
+    ]
+
+    if rating is not None:
+        totals = ledger_totals(all_ratings, osu_id, rows)
+        out += [
+            f"Rating: {rating_text(rating)} ({rating.tier}), "
+            f"{len(counted)} counted score(s) of {len(rows)} stored.",
+        ]
+
+        if totals:
+            out += [
+                f"Check: {CENTER} + {totals[0]:+.1f} (sum of the points "
+                f"below) - {totals[1]:+.1f} (fixed offset) = "
+                f"{CENTER + totals[0] - totals[1]:.0f}",
+            ]
+
+    out += [
+        "",
+        "How to read it:",
+        "  points  = rating points this score added compared with a "
+        "typical score",
+        "            on that map and mod (a typical score adds 0). It "
+        "counts for less",
+        f"            the more scores a player has: each one weighs "
+        f"1/(scores + {PRIOR_SCORES:.0f}).",
+        "  typical = what an average player scores on that map and mod "
+        "(all stored scores).",
+        "  vs rating = how far the score is above what the player's own "
+        "rating predicts.",
+        "  Open the match link to check the score in the lobby.",
+        "",
+        "=" * 72,
+    ]
+
+    for row in rows:
+        title = titles.get(row.beatmap_id)
+        out.append("")
+        out.append(
+            f"{(row.played_at or '????-??-??')[:10]}  {row.tournament}"
+            + (f" — {row.stage}" if row.stage else "")
+        )
+        out.append(f"  match : {match_url(row.mp_id) or 'unknown'}")
+        out.append(
+            f"  map   : {title + ' ' if title else ''}"
+            f"https://osu.ppy.sh/b/{row.beatmap_id}  [{row.bucket}]"
+        )
+        out.append(f"  score : {row.score:,}")
+
+        if row.counted:
+            out.append(
+                f"  effect: {row.points:+.2f} points · "
+                f"{row.vs_typical:+.0f}% vs typical ({row.typical:,}) · "
+                f"{row.vs_expected:+.0f}% vs rating · "
+                f"#{row.place} of {row.field} on this map"
+            )
+        else:
+            out.append(f"  status: {row.status}")
+
+    return "\n".join(out) + "\n"

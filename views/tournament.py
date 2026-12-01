@@ -776,6 +776,26 @@ MAX_TITLE_LOOKUPS = 40
 async def map_titles(beatmap_ids: list[int]) -> dict[int, str]:
     """Titles of beatmaps, looked up once; failures fall back to ids."""
 
+    def title_of(data: dict) -> str:
+        mapset = data.get("beatmapset") or {}
+
+        return (
+            f"{mapset.get('artist', '?')} - {mapset.get('title', '?')} "
+            f"[{data.get('version', '?')}]"
+        )
+
+    # Many ids: one request per 50 instead of one each.
+    missing = [i for i in dict.fromkeys(beatmap_ids) if i not in _map_titles]
+
+    if len(missing) > 1:
+        try:
+            for beatmap_id, data in (
+                await OsuAPI.get_beatmaps(missing)
+            ).items():
+                _map_titles[beatmap_id] = title_of(data)
+        except Exception:
+            pass
+
     for beatmap_id in beatmap_ids:
         if beatmap_id in _map_titles:
             continue
@@ -786,11 +806,7 @@ async def map_titles(beatmap_ids: list[int]) -> dict[int, str]:
             data = None
 
         if data:
-            mapset = data.get("beatmapset") or {}
-            _map_titles[beatmap_id] = (
-                f"{mapset.get('artist', '?')} - {mapset.get('title', '?')} "
-                f"[{data.get('version', '?')}]"
-            )
+            _map_titles[beatmap_id] = title_of(data)
 
     return _map_titles
 

@@ -738,6 +738,27 @@ class OsuAPI:
         return data if isinstance(data, dict) else None
 
     @staticmethod
+    async def get_beatmaps(
+        beatmap_ids: list[int],
+    ) -> dict[int, dict[str, Any]]:
+        """Several beatmaps at once (the API takes up to 50 ids)."""
+
+        found: dict[int, dict[str, Any]] = {}
+        ids = list(dict.fromkeys(int(i) for i in beatmap_ids))
+
+        for start in range(0, len(ids), 50):
+            data = await OsuAPI.api_get(
+                "beatmaps",
+                params={"ids[]": ids[start : start + 50]},
+            )
+
+            if isinstance(data, dict):
+                for beatmap in data.get("beatmaps") or []:
+                    found[int(beatmap["id"])] = beatmap
+
+        return found
+
+    @staticmethod
     async def get_beatmapset(beatmapset_id: int) -> dict[str, Any] | None:
         data = await OsuAPI.api_get(
             f"beatmapsets/{int(beatmapset_id)}"
