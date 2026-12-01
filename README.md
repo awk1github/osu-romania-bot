@@ -218,3 +218,7 @@ Made with ❤️ for the **osu!Romania** community.
 ## /help
 
 `/help` opens a category menu (account, leaderboards, beatmaps, tournaments, stats hub, staff, automatic features, moderation, server settings) listing every command with its permission. The text lives in `PAGES` in `cogs/help.py`; update it when adding commands.
+
+## Replay rendering (o!rdr)
+
+`/render` takes an .osr file; a 🎬 **Render replay** button appears under `/recent` and `<rs` when osu! still has the online replay (`has_replay`, top 1000 of the map). Needs `ORDR_KEY` in the env. One render per user at a time, 5 minute cooldown (only started after a successful submit).

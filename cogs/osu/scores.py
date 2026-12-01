@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 
 from utils.osu_api import OsuAPI
 from utils.embeds import EmbedFactory
+from cogs.osu.ordr import render_view
 from utils.score_embed import ScoreEmbed
 from utils.emojis import RANK_EMOJIS
 from views.pagination import PaginationView
@@ -88,6 +89,8 @@ class Scores(commands.Cog):
                 await interaction.followup.send(embed=embed)
                 return
 
+            replay_view = render_view(score)
+
             mod_acronyms = []
 
             for mod in score.get("mods", []):
@@ -147,7 +150,12 @@ class Scores(commands.Cog):
                 ss_pp=ss_pp,
             )
 
-            await interaction.followup.send(embed=embed)
+            if replay_view is not None:
+                await interaction.followup.send(
+                    embed=embed, view=replay_view
+                )
+            else:
+                await interaction.followup.send(embed=embed)
 
         except Exception as error:
             print(f"Error in /recent: {error!r}")

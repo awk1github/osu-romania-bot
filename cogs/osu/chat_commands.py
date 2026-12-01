@@ -11,6 +11,7 @@ from utils.embeds import EmbedFactory
 from utils.emojis import RANK_EMOJIS
 from utils.osu_api import OsuAPI
 from utils.osu_score import format_mods
+from cogs.osu.ordr import render_view
 from utils.score_embed import ScoreEmbed
 
 
@@ -149,6 +150,8 @@ class ChatCommands(commands.Cog):
                     )
                     return
 
+                replay_view = render_view(score)
+
                 mod_acronyms: list[str] = []
 
                 for mod in score.get("mods", []):
@@ -206,9 +209,12 @@ class ChatCommands(commands.Cog):
                     ss_pp=ss_pp,
                 )
 
+                extra = {"view": replay_view} if replay_view is not None else {}
+
                 await message.reply(
                     embed=embed,
                     mention_author=False,
+                    **extra,
                 )
 
             except Exception as error:

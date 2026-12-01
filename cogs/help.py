@@ -56,6 +56,14 @@ PAGES: dict[str, tuple[str, str, str, list[tuple[str, str]]]] = {
                 "`/recent [username]` — Most recent play (yours if empty)\n"
                 "`/top [username]` — Best plays (yours if empty)"
             )),
+            ("Replays (o!rdr)", (
+                "`/render <replay.osr> [custom_skin]` — Render a replay "
+                "file into a video\n"
+                "🎬 **Render replay** button — shown under `/recent` / `<rs` "
+                "when osu! still has the replay (top 1000 of the map's "
+                "leaderboard); the bot downloads it and renders it for you.\n"
+                "One render at a time, 5 minute cooldown per user."
+            )),
         ],
     ),
     "boards": (
@@ -88,7 +96,8 @@ PAGES: dict[str, tuple[str, str, str, list[tuple[str, str]]]] = {
                 "leaderboard for it."
             )),
             ("Chat commands", (
-                "`<rs [username]` — Recent play, same as `/recent`\n"
+                "`<rs [username]` — Recent play, same as `/recent` (with the "
+                "Render button when available)\n"
                 "`<c [username]` — Compare: reply to a message with a beatmap "
                 "link to see that player's score on the map"
             )),

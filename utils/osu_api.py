@@ -339,6 +339,83 @@ class OsuAPI:
         return data if isinstance(data, dict) else None
     
     @staticmethod
+    async def download_replay(
+        score_id: int,
+        legacy_score_id: int | None = None,
+    ) -> tuple[bytes | None, str | None]:
+        """Download a replay (.osr). Returns (bytes, None) or (None, reason).
+
+        osu! only keeps online replays for the top 1000 of a beatmap's
+        leaderboard (``has_replay`` on the score). The endpoint may refuse
+        the bot's app token; the reason is returned so users get a clear
+        message.
+        """
+
+        routes = [f"scores/{int(score_id)}/download"]
+
+        if legacy_score_id:
+            routes.append(f"scores/osu/{int(legacy_score_id)}/download")
+
+        reason = "osu! did not return a replay for this score."
+
+        for attempt in range(2):
+            token = await OsuAPI.get_access_token(force_refresh=attempt == 1)
+
+            if token is None:
+                return None, "The bot could not authenticate with osu!."
+
+            retry = False
+
+            for route in routes:
+                try:
+                    session = await OsuAPI.get_session()
+
+                    async with session.get(
+                        f"{OsuAPI.BASE_URL}/{route}",
+                        headers={
+                            "Authorization": f"Bearer {token}",
+                            "x-api-version": OsuAPI.API_VERSION,
+                        },
+                        timeout=aiohttp.ClientTimeout(total=30),
+                    ) as response:
+                        if response.status == 200:
+                            data = await response.read()
+
+                            if data:
+                                return data, None
+
+                        elif response.status == 401 and attempt == 0:
+                            retry = True
+
+                        elif response.status in (401, 403):
+                            reason = (
+                                "osu! refused to give the bot this replay "
+                                "(replay downloads need extra permission)."
+                            )
+
+                        elif response.status == 404:
+                            reason = (
+                                "osu! no longer has this replay (only the "
+                                "top 1000 of a map's leaderboard are kept)."
+                            )
+
+                        else:
+                            logger.error(
+                                "Replay download %s failed with HTTP %s",
+                                route,
+                                response.status,
+                            )
+
+                except (aiohttp.ClientError, asyncio.TimeoutError):
+                    logger.exception("Replay download failed: %s", route)
+                    reason = "osu! did not answer in time."
+
+            if not retry:
+                break
+
+        return None, reason
+
+    @staticmethod
     async def get_legacy_score(
         score_id: int,
         mode: str = "osu",
