@@ -9,15 +9,20 @@ having to be registered one by one.
 
 from __future__ import annotations
 
+import asyncio
+import io
 import re
 import sqlite3
 from datetime import datetime, timezone
 
 import discord
 
+from utils import pool_stats
+from utils import scene_stats
 from utils import tournaments as db
 from utils.embeds import EmbedFactory
-from utils.tournament_embed import discord_timestamp
+from utils.osu_api import OsuAPI
+from utils.tournament_embed import build_tournament_embed, discord_timestamp
 from utils.tournament_social import (
     build_lft_embed,
     follower_embed,
@@ -559,3 +564,409 @@ class LFTDoneButton(
         embed.set_footer(text="✅ Found a team")
 
         await interaction.response.edit_message(embed=embed, view=None)
+
+
+# --------------------------------------------------
+# HUB MENU
+# --------------------------------------------------
+
+HUB_MENU_LIMIT = 25  # Discord allows 25 options in a select
+
+
+class HubSelect(
+    discord.ui.DynamicItem[discord.ui.Select],
+    template=r"tournament:hub:(?P<bracket>[a-z0-9_]+)",
+):
+    """The menu under the hub board: pick a tournament for details."""
+
+    def __init__(
+        self,
+        bracket: str,
+        rows: list[sqlite3.Row] | None = None,
+    ):
+        self.bracket = bracket
+
+        options = [
+            discord.SelectOption(
+                label=row["name"][:100],
+                value=str(row["id"]),
+                description=(
+                    f"{row['format']} · "
+                    f"{db.format_rank_range(row['rank_min'], row['rank_max'])}"
+                )[:100],
+                emoji="▶️" if row["status"] == "ongoing" else "🟢",
+            )
+            for row in (rows or [])[:HUB_MENU_LIMIT]
+        ]
+
+        # A select needs at least one option, even on an empty board.
+        if not options:
+            options = [
+                discord.SelectOption(label="No active tournaments", value="0")
+            ]
+
+        super().__init__(
+            discord.ui.Select(
+                placeholder="Open a tournament for details…",
+                options=options,
+                custom_id=f"tournament:hub:{bracket}",
+                disabled=not rows,
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Select,
+        match: re.Match[str],
+    ):
+        return cls(match["bracket"])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+
+        if interaction.guild is None:
+            return
+
+        try:
+            tournament_id = int(interaction.data["values"][0])
+        except (KeyError, IndexError, ValueError):
+            return
+
+        row = db.get_tournament(tournament_id, interaction.guild.id)
+
+        if row is None:
+            await reply(
+                interaction,
+                EmbedFactory.error(
+                    "Tournament Not Found",
+                    "That tournament no longer exists.",
+                ),
+            )
+            return
+
+        entries = db.get_entries(row["id"])
+        embeds = [build_tournament_embed(row, entries)]
+        teams = await asyncio.to_thread(
+            lambda: scene_stats.team_embed(
+                row, *scene_stats.team_lines(row["id"])
+            )
+        )
+
+        if teams is not None:
+            embeds.append(teams)
+
+        await interaction.followup.send(
+            embeds=embeds,
+            view=build_post_view(row, self.bracket),
+            ephemeral=True,
+        )
+
+
+HUB_PAGES = {
+    "overview": ("Scene overview", "📊"),
+    "teams": ("Teams & standings", "👥"),
+    "players": ("Players", "🔥"),
+    "records": ("Records", "🏆"),
+    "rankings": ("Rankings", "🏅"),
+    "perf": ("Performances", "🎯"),
+    "pools": ("Pools", "🎼"),
+    "versus": ("Head to head", "⚔️"),
+    "mine": ("My stats", "🙋"),
+}
+
+_map_titles: dict[int, str] = {}
+
+# Beatmap titles looked up for one report; the rest show their ids.
+MAX_TITLE_LOOKUPS = 40
+
+
+async def map_titles(beatmap_ids: list[int]) -> dict[int, str]:
+    """Titles of beatmaps, looked up once; failures fall back to ids."""
+
+    for beatmap_id in beatmap_ids:
+        if beatmap_id in _map_titles:
+            continue
+
+        try:
+            data = await OsuAPI.get_beatmap(beatmap_id)
+        except Exception:
+            data = None
+
+        if data:
+            mapset = data.get("beatmapset") or {}
+            _map_titles[beatmap_id] = (
+                f"{mapset.get('artist', '?')} - {mapset.get('title', '?')} "
+                f"[{data.get('version', '?')}]"
+            )
+
+    return _map_titles
+
+
+class VersusModal(discord.ui.Modal, title="Head to head"):
+    first = discord.ui.TextInput(
+        label="First player", max_length=40, required=True
+    )
+    second = discord.ui.TextInput(
+        label="Second player", max_length=40, required=True
+    )
+
+    def __init__(self, own_name: str | None = None):
+        super().__init__()
+        self.first.default = own_name or ""
+        self.second.default = ""
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+
+        if interaction.guild is None:
+            return
+
+        picked = []
+
+        for text in (str(self.first), str(self.second)):
+            matches = scene_stats.find_player(text)
+
+            if not matches:
+                await reply(
+                    interaction,
+                    EmbedFactory.error(
+                        "Player not found",
+                        f"No Romanian player in the bot matches **{text}**.",
+                    ),
+                )
+                return
+
+            if len(matches) > 1:
+                options = ", ".join(name for _, name in matches[:8])
+                await reply(
+                    interaction,
+                    EmbedFactory.error(
+                        "Which one?",
+                        f"**{text}** matches several players: {options}. "
+                        "Type the full name.",
+                    ),
+                )
+                return
+
+            picked.append(matches[0])
+
+        if picked[0][0] == picked[1][0]:
+            await reply(
+                interaction,
+                EmbedFactory.error(
+                    "Same player", "Pick two different players."
+                ),
+            )
+            return
+
+        result = await asyncio.to_thread(
+            scene_stats.head_to_head,
+            interaction.guild.id,
+            picked[0],
+            picked[1],
+        )
+        titles = await map_titles(result.beatmap_ids[:MAX_TITLE_LOOKUPS])
+        report = await asyncio.to_thread(
+            scene_stats.versus_text, result, titles
+        )
+        name = f"{picked[0][1]}-vs-{picked[1][1]}".replace(" ", "_")
+        await interaction.followup.send(
+            embed=scene_stats.versus_embed(result),
+            file=discord.File(
+                io.BytesIO(report.encode("utf-8")), filename=f"{name}.txt"
+            ),
+            ephemeral=True,
+        )
+
+
+class HubPageButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"tournament:hubpage:(?P<page>[a-z]+):(?P<bracket>[a-z0-9_]+)",
+):
+    """A button of the hub that opens one stats page, privately."""
+
+    def __init__(self, page: str, bracket: str):
+        self.page = page
+        self.bracket = bracket
+        label, emoji = HUB_PAGES[page]
+
+        super().__init__(
+            discord.ui.Button(
+                label=label,
+                emoji=emoji,
+                style=discord.ButtonStyle.primary,
+                custom_id=f"tournament:hubpage:{page}:{bracket}",
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Button,
+        match: re.Match[str],
+    ):
+        if match["page"] not in HUB_PAGES:
+            raise ValueError("unknown hub page")
+
+        return cls(match["page"], match["bracket"])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if self.page == "versus":
+            account = scene_stats.linked_account(interaction.user.id)
+
+            await interaction.response.send_modal(
+                VersusModal(account["osu_username"] if account else None)
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+
+        if interaction.guild is None:
+            return
+
+        guild_id = interaction.guild.id
+
+        if self.page == "overview":
+            embeds = [
+                await asyncio.to_thread(
+                    lambda: scene_stats.overview_embed(
+                        scene_stats.overview(guild_id)
+                    )
+                )
+            ]
+        elif self.page == "players":
+            embeds = await asyncio.to_thread(
+                lambda: scene_stats.players_embeds(
+                    scene_stats.player_stats(guild_id),
+                    scene_stats.player_stats(
+                        guild_id, scene_stats.RECENT_DAYS
+                    ),
+                )
+            )
+        elif self.page == "rankings":
+            embeds = await asyncio.to_thread(scene_stats.rankings_embeds)
+        elif self.page == "perf":
+            scores, perfs = await asyncio.to_thread(
+                lambda: (
+                    scene_stats.top_scores(guild_id, 5),
+                    scene_stats.match_performances(guild_id),
+                )
+            )
+            titles = await map_titles(
+                scene_stats.performance_map_ids(scores)
+            )
+            embeds = [
+                scene_stats.performances_embed(scores, perfs, titles)
+            ]
+        elif self.page == "pools":
+            data = await asyncio.to_thread(pool_stats.global_pools, guild_id)
+            titles = await map_titles(pool_stats.global_ids(data))
+            embeds = [pool_stats.global_embed(data, titles)]
+        elif self.page == "records":
+            data = await asyncio.to_thread(scene_stats.records, guild_id)
+            titles = await map_titles(scene_stats.record_map_ids(data))
+            embeds = [scene_stats.records_embed(data, titles)]
+        elif self.page == "mine":
+            account = scene_stats.linked_account(interaction.user.id)
+
+            if account is None:
+                embeds = [
+                    EmbedFactory.error(
+                        "No osu! account linked",
+                        "Link your osu! account with `/link` first, "
+                        "then your stats will show up here.",
+                    )
+                ]
+            else:
+                mine = await asyncio.to_thread(
+                    lambda: scene_stats.player_stats(guild_id).get(
+                        account["osu_id"]
+                    )
+                )
+                titles = (
+                    await map_titles([mine.best_beatmap])
+                    if mine and mine.best_beatmap
+                    else {}
+                )
+                embeds = [
+                    await asyncio.to_thread(
+                        scene_stats.my_stats_embed,
+                        account["osu_id"],
+                        account["osu_username"],
+                        guild_id,
+                        titles,
+                    )
+                ]
+        else:
+            embeds = []
+
+            for item in db.active_tournaments(guild_id, self.bracket):
+                embed = await asyncio.to_thread(
+                    lambda row=item.row: scene_stats.team_embed(
+                        row, *scene_stats.team_lines(row["id"])
+                    )
+                )
+
+                if embed is not None:
+                    embeds.append(embed)
+
+            embeds = embeds[:5]
+
+            if not embeds:
+                embeds = [
+                    EmbedFactory.error(
+                        "Nothing to show yet",
+                        "No active tournament has teams or matches "
+                        "imported yet.",
+                    )
+                ]
+
+        await interaction.followup.send(embeds=embeds, ephemeral=True)
+
+
+class PoolView(discord.ui.View):
+    """Stage picker under a tournament's pool stats."""
+
+    def __init__(self, name: str, pool: pool_stats.TournamentPool):
+        super().__init__(timeout=900)
+        self.name = name
+        self.pool = pool
+        self.stages = pool.stages
+
+        options = [
+            discord.SelectOption(
+                label=(stage or "No stage")[:100], value=str(index)
+            )
+            for index, stage in enumerate(self.stages[:25])
+        ]
+        select = discord.ui.Select(
+            placeholder="Pick a stage…", options=options
+        )
+        select.callback = self.pick
+        self.add_item(select)
+
+    async def pick(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer()
+
+        try:
+            stage = self.stages[int(interaction.data["values"][0])]
+        except (KeyError, IndexError, ValueError):
+            return
+
+        titles = await map_titles(pool_stats.listed_ids(self.pool, stage))
+        await interaction.edit_original_response(
+            embed=pool_stats.pool_embed(self.name, self.pool, stage, titles)
+        )
+
+
+def hub_view(bracket: str, rows: list[sqlite3.Row]) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    view.add_item(HubSelect(bracket, rows))
+
+    for page in HUB_PAGES:
+        view.add_item(HubPageButton(page, bracket))
+
+    return view

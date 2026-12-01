@@ -23,7 +23,6 @@ from init_db import DATABASE_PATH, SCHEMA
 
 LOCAL_TIMEZONE = ZoneInfo("Europe/Bucharest")
 
-MAX_TEAM_SIZE = 8
 
 # Extra players allowed per team on top of the team size (substitutes).
 # National-team events carry bigger squads than the lobby size.
@@ -167,6 +166,51 @@ def ensure_tables() -> None:
             connection,
             "tournament_entries",
             {"sort_order": "INTEGER NOT NULL DEFAULT 0"},
+        )
+        _add_missing_columns(
+            connection,
+            "tournaments",
+            {
+                "imported": "INTEGER NOT NULL DEFAULT 0",
+                "teams": "INTEGER",
+                "bracket_type": "TEXT",
+                "group_stage": "INTEGER NOT NULL DEFAULT 0",
+                "series": "TEXT",
+                "division": "TEXT",
+                "otr_id": "INTEGER",
+            },
+        )
+        _add_missing_columns(
+            connection,
+            "tournament_matches",
+            {
+                "name": "TEXT",
+                "kind": "TEXT NOT NULL DEFAULT 'match'",
+                "team_a": "TEXT",
+                "team_b": "TEXT",
+                "points_a": "INTEGER",
+                "points_b": "INTEGER",
+            },
+        )
+        _add_missing_columns(
+            connection,
+            "tournament_match_players",
+            {"played": "INTEGER NOT NULL DEFAULT 1"},
+        )
+        _add_missing_columns(
+            connection,
+            "tournaments",
+            {"prize_pool": "TEXT", "discord_url": "TEXT"},
+        )
+        _add_missing_columns(
+            connection,
+            "tournament_submissions",
+            {
+                "prize_pool": "TEXT",
+                "discord_url": "TEXT",
+                "bracket_size": "TEXT",
+                "team_size": "INTEGER",
+            },
         )
         _add_missing_columns(
             connection,
@@ -1404,6 +1448,15 @@ def _parse_rank_number(text: str) -> int:
     return value
 
 
+def check_team_size(size: int) -> int:
+    """A roster size (players in a team): any number from 1 up."""
+
+    if size < 1:
+        raise TournamentInputError("Team size must be at least 1.")
+
+    return size
+
+
 def parse_rank_range(text: str) -> tuple[int | None, int | None]:
     """
     Parse a global-rank range.
@@ -1463,10 +1516,8 @@ def parse_format(text: str) -> tuple[str, int]:
 
     team_size = int(match.group(1))
 
-    if not 1 <= team_size <= MAX_TEAM_SIZE:
-        raise TournamentInputError(
-            f"Team size must be between 1 and {MAX_TEAM_SIZE}."
-        )
+    if team_size < 1:
+        raise TournamentInputError("Team size must be at least 1.")
 
     return cleaned, team_size
 
@@ -1571,3 +1622,121 @@ def format_rank_range(
         return f"Top {rank_max:,}"
 
     return f"#{rank_min:,} – #{rank_max:,}"
+
+
+# --------------------------------------------------
+# DISCORD LINK, PRIZE POOL
+# --------------------------------------------------
+
+_DISCORD_LINK = re.compile(
+    r"https?://(?:www\.)?(?:discord\.gg|discord(?:app)?\.com/invite)/\S+",
+    re.IGNORECASE,
+)
+
+
+def split_discord(text: str) -> tuple[str | None, str]:
+    """(first Discord invite in `text`, the text without Discord invites)."""
+
+    found = _DISCORD_LINK.search(text or "")
+
+    if not found:
+        return None, text or ""
+
+    return (
+        found.group(0).strip("<>"),
+        _DISCORD_LINK.sub(" ", text),
+    )
+
+
+def set_details(
+    tournament_id: int,
+    *,
+    prize_pool: str | None = None,
+    discord_url: str | None = None,
+    clear_prize: bool = False,
+    clear_discord: bool = False,
+) -> list[str]:
+    """Set the prize pool / Discord link. Returns what changed."""
+
+    sets, params, changes = [], [], []
+
+    if prize_pool is not None or clear_prize:
+        sets.append("prize_pool = ?")
+        params.append(None if clear_prize else prize_pool.strip()[:300])
+        changes.append("prize pool " + ("cleared" if clear_prize else "updated"))
+
+    if discord_url is not None or clear_discord:
+        sets.append("discord_url = ?")
+        params.append(None if clear_discord else discord_url.strip())
+        changes.append("Discord link " + ("cleared" if clear_discord else "updated"))
+
+    if sets:
+        with connect() as connection:
+            connection.execute(
+                f"UPDATE tournaments SET {', '.join(sets)} WHERE id = ?",
+                (*params, tournament_id),
+            )
+            connection.commit()
+
+    return changes
+
+
+# --------------------------------------------------
+# EDITING
+# --------------------------------------------------
+
+EDITABLE = {
+    "name",
+    "format",
+    "team_size",
+    "rank_min",
+    "rank_max",
+    "registration_deadline",
+    "forum_url",
+    "sheet_url",
+    "signup_url",
+    "discord_url",
+}
+
+
+def local_text(iso: str) -> str:
+    """A stored UTC time as `DD.MM.YYYY HH:MM` Romania time."""
+
+    return (
+        datetime.fromisoformat(iso)
+        .astimezone(LOCAL_TIMEZONE)
+        .strftime(DATE_FORMATS[0])
+    )
+
+
+def update_tournament(tournament_id: int, fields: dict) -> None:
+    """Change the given columns (only the editable ones)."""
+
+    unknown = set(fields) - EDITABLE
+
+    if unknown:
+        raise ValueError(f"Not editable: {', '.join(sorted(unknown))}")
+
+    if not fields:
+        return
+
+    with connect() as connection:
+        connection.execute(
+            "UPDATE tournaments SET "
+            + ", ".join(f"{column} = ?" for column in fields)
+            + " WHERE id = ?",
+            (*fields.values(), tournament_id),
+        )
+        connection.commit()
+
+
+def reset_reminders(tournament_id: int) -> None:
+    """After a later deadline the 24h / 1h reminders are due again."""
+
+    with connect() as connection:
+        connection.execute(
+            "UPDATE tournaments SET reminded_24h = 0, reminded_1h = 0 "
+            "WHERE id = ?",
+            (tournament_id,),
+        )
+        connection.commit()

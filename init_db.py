@@ -152,7 +152,41 @@ CREATE TABLE IF NOT EXISTS tournaments (
     reminded_24h INTEGER NOT NULL DEFAULT 0,
     reminded_1h INTEGER NOT NULL DEFAULT 0,
     created_by INTEGER NOT NULL,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- 1 for tournaments added with /tournament import (history of
+    -- tournaments that were not hosted through the bot).
+    imported INTEGER NOT NULL DEFAULT 0,
+    -- Size of the field (teams or players), when known.
+    teams INTEGER,
+    -- Imported tournaments: bracket type key (see BRACKET_TYPES in
+    -- utils/tournament_import.py) and whether there was a group stage.
+    bracket_type TEXT,
+    group_stage INTEGER NOT NULL DEFAULT 0,
+    -- Imported tournaments with divisions: one tournament per division,
+    -- sharing the series name (the name without the division).
+    series TEXT,
+    division TEXT,
+    -- o!TR tournament this was synced from (or matches), if any.
+    otr_id INTEGER
+);
+
+-- Tournaments o!TR knows Romanian players played in (see utils/otr.py).
+CREATE TABLE IF NOT EXISTS otr_catalog (
+    otr_id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    abbreviation TEXT,
+    forum_url TEXT,
+    rank_min INTEGER,
+    lobby_size INTEGER NOT NULL DEFAULT 1,
+    start_time TEXT,
+    end_time TEXT,
+    verification INTEGER NOT NULL DEFAULT 0,
+    ro_players INTEGER NOT NULL DEFAULT 0,
+    -- comma separated osu ids of those players
+    players TEXT,
+    -- the stored tournament, once imported or matched
+    tournament_id INTEGER
+        REFERENCES tournaments (id) ON DELETE SET NULL
 );
 
 -- A tournament can be announced in several channels (one per rank
@@ -189,7 +223,87 @@ CREATE TABLE IF NOT EXISTS tournament_matches (
     mp_id INTEGER NOT NULL,
     stage TEXT,
     played_at TEXT,
+    -- Lobby title, e.g. 'RSC2: (Team A) vs (Team B)'.
+    name TEXT,
+    -- 'match' (two sides, a winner) or 'qualifier' (scores only).
+    kind TEXT NOT NULL DEFAULT 'match',
+    team_a TEXT,
+    team_b TEXT,
+    points_a INTEGER,
+    points_b INTEGER,
     UNIQUE (tournament_id, mp_id)
+);
+
+-- How many matches the sheet lists per stage (all teams, not just
+-- the Romanian ones). Used to work out the size of a tournament.
+CREATE TABLE IF NOT EXISTS tournament_stages (
+    tournament_id INTEGER NOT NULL
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    stage TEXT NOT NULL,
+    matches INTEGER NOT NULL,
+    PRIMARY KEY (tournament_id, stage)
+);
+
+-- Extra information an administrator adds to a tournament's wiki page
+-- (/tournament wiki-edit). Winner and runner-up override what the
+-- bot works out from the final match.
+CREATE TABLE IF NOT EXISTS tournament_wiki (
+    tournament_id INTEGER PRIMARY KEY
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    description TEXT,
+    host TEXT,
+    winner TEXT,
+    runner_up TEXT,
+    -- JSON list of [label, url] pairs.
+    links TEXT,
+    updated_by INTEGER,
+    updated_at TEXT
+);
+
+-- The players who actually played in a match. side is 'a' or 'b'
+-- (NULL in qualifier lobbies).
+CREATE TABLE IF NOT EXISTS tournament_match_players (
+    match_id INTEGER NOT NULL
+        REFERENCES tournament_matches (id) ON DELETE CASCADE,
+    osu_id INTEGER NOT NULL,
+    osu_username TEXT NOT NULL,
+    country_code TEXT,
+    side TEXT,
+    -- 0 when the player is listed for the match in the tournament
+    -- sheet (their team played) but never scored in the lobby.
+    played INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (match_id, osu_id)
+);
+
+-- One row per map played. winner is 'a', 'b' or NULL (tie/unknown).
+CREATE TABLE IF NOT EXISTS tournament_match_games (
+    match_id INTEGER NOT NULL
+        REFERENCES tournament_matches (id) ON DELETE CASCADE,
+    game_id INTEGER NOT NULL,
+    beatmap_id INTEGER NOT NULL,
+    mods TEXT,
+    winner TEXT,
+    played_at TEXT,
+    PRIMARY KEY (match_id, game_id)
+);
+
+-- The maps of a tournament's mappool, read from the Mappool tab of its
+-- sheet. Scores on other maps of a match (warmups) are not counted.
+-- stage is '' when the sheet does not say.
+CREATE TABLE IF NOT EXISTS tournament_pool_maps (
+    tournament_id INTEGER NOT NULL
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    stage TEXT NOT NULL DEFAULT '',
+    beatmap_id INTEGER NOT NULL,
+    slot TEXT,
+    PRIMARY KEY (tournament_id, stage, beatmap_id)
+);
+
+-- A name for a stored pool, e.g. 'Week 12' for weekly pools.
+CREATE TABLE IF NOT EXISTS tournament_pool_info (
+    tournament_id INTEGER PRIMARY KEY
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    label TEXT
 );
 
 CREATE TABLE IF NOT EXISTS tournament_match_scores (
@@ -208,6 +322,51 @@ CREATE TABLE IF NOT EXISTS tournament_match_scores (
 );
 
 -- Players who pressed "Follow" on a tournament and get DMs about it.
+-- Tournaments members suggest with /tournament submit; staff approve
+-- them in the review channel.
+CREATE TABLE IF NOT EXISTS tournament_submissions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    submitted_by INTEGER NOT NULL,
+    topic_id INTEGER,
+    forum_url TEXT NOT NULL,
+    sheet_url TEXT,
+    signup_url TEXT,
+    name TEXT NOT NULL,
+    format TEXT,
+    rank_min INTEGER,
+    rank_max INTEGER,
+    deadline TEXT,
+    team_size INTEGER,
+    prize_pool TEXT,
+    discord_url TEXT,
+    bracket_size TEXT,
+    -- 'registration', 'ongoing' or 'finished'
+    status TEXT NOT NULL DEFAULT 'registration',
+    -- 'pending', 'approved' or 'rejected'
+    state TEXT NOT NULL DEFAULT 'pending',
+    review_channel_id INTEGER,
+    review_message_id INTEGER,
+    tournament_id INTEGER,
+    decided_by INTEGER,
+    reason TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Members' votes of support for a suggestion in the queue.
+CREATE TABLE IF NOT EXISTS tournament_submission_votes (
+    submission_id INTEGER NOT NULL
+        REFERENCES tournament_submissions (id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL,
+    PRIMARY KEY (submission_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS tournament_review_settings (
+    guild_id INTEGER PRIMARY KEY,
+    review_channel_id INTEGER,
+    review_role_id INTEGER
+);
+
 CREATE TABLE IF NOT EXISTS tournament_follows (
     tournament_id INTEGER NOT NULL
         REFERENCES tournaments (id) ON DELETE CASCADE,
@@ -244,6 +403,9 @@ ON tournaments (status, registration_deadline);
 
 CREATE INDEX IF NOT EXISTS idx_tournament_entries_osu_id
 ON tournament_entries (osu_id);
+
+CREATE INDEX IF NOT EXISTS idx_tournament_match_players_osu_id
+ON tournament_match_players (osu_id);
 
 CREATE INDEX IF NOT EXISTS idx_tournament_match_scores_osu_id
 ON tournament_match_scores (osu_id);

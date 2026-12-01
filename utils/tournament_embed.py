@@ -55,6 +55,34 @@ STATUS_COLORS = {
 }
 
 
+def bracket_size_text(row: sqlite3.Row) -> str | None:
+    """'RO32 · 32 players', or just one of them, or None."""
+
+    keys = row.keys()
+    label = None
+
+    if "bracket_type" in keys and row["bracket_type"]:
+        label = {
+            "ro128": "RO128",
+            "ro64": "RO64",
+            "ro32": "RO32",
+            "ro32_64": "RO32 (64 teams, 32 start in losers)",
+            "ro16": "RO16",
+            "ro16_32": "RO16 (32 teams, 16 start in losers)",
+        }.get(row["bracket_type"])
+
+    teams = row["teams"] if "teams" in keys else None
+    noun = "players" if row["team_size"] == 1 else "teams"
+
+    if label and teams:
+        return f"{label} · {teams} {noun}"
+
+    if label:
+        return label
+
+    return f"{teams} {noun}" if teams else None
+
+
 def build_tournament_embed(
     row: sqlite3.Row,
     entries: list[sqlite3.Row] | None = None,
@@ -96,6 +124,24 @@ def build_tournament_embed(
         value=format_rank_range(row["rank_min"], row["rank_max"]),
         inline=True,
     )
+
+    embed.add_field(
+        name="Team size",
+        value=str(row["team_size"]),
+        inline=True,
+    )
+
+    bracket = bracket_size_text(row)
+
+    if bracket:
+        embed.add_field(name="Bracket size", value=bracket, inline=True)
+
+    if row["prize_pool"]:
+        embed.add_field(
+            name="Prize pool",
+            value=row["prize_pool"][:1024],
+            inline=False,
+        )
 
     if status in ("registration", "cancelled"):
         embed.add_field(
@@ -157,7 +203,10 @@ def build_tournament_embed(
         links.append(f"[Forum post]({row['forum_url']})")
 
     if row["sheet_url"]:
-        links.append(f"[Schedule]({row['sheet_url']})")
+        links.append(f"[Main Sheet]({row['sheet_url']})")
+
+    if row["discord_url"]:
+        links.append(f"[Discord]({row['discord_url']})")
 
     if row["signup_url"]:
         links.append(f"[Sign up]({row['signup_url']})")
