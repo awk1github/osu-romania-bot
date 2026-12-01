@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 import discord
 
 from utils import pool_stats
+from views.paging import line_pages, send_pages
 from utils import scene_stats
 from utils import tournaments as db
 from utils.embeds import EmbedFactory
@@ -72,7 +73,97 @@ def build_post_view(
     if row["status"] == "registration" and row["team_size"] > 1:
         view.add_item(LFTButton(row["id"], bracket))
 
+    # A lineup too long for the post gets a button with all of it.
+    if row["status"] != "cancelled":
+        _, _, hidden = db.lineup_display(
+            db.get_entries(row["id"]),
+            row["team_size"],
+            db.get_teammates(row["id"]) if row["team_size"] != 1 else None,
+        )
+
+        if hidden:
+            view.add_item(LineupButton(row["id"]))
+
     return view if view.children else None
+
+
+# --------------------------------------------------
+# FULL LINEUP
+# --------------------------------------------------
+
+class LineupButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"tournament:lineup:(?P<id>[0-9]+)",
+):
+    """Every team of a lineup that did not fit in the post."""
+
+    def __init__(self, tournament_id: int):
+        self.tournament_id = tournament_id
+
+        super().__init__(
+            discord.ui.Button(
+                label="Full lineup",
+                emoji="📋",
+                style=discord.ButtonStyle.secondary,
+                custom_id=f"tournament:lineup:{tournament_id}",
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Button,
+        match: re.Match[str],
+    ):
+        return cls(int(match["id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None:
+            return
+
+        row = db.get_tournament(self.tournament_id, interaction.guild.id)
+
+        if row is None:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Not Found", "This tournament no longer exists."
+                ),
+                ephemeral=True,
+            )
+            return
+
+        entries = db.get_entries(row["id"])
+
+        if row["team_size"] == 1:
+            lines = [
+                f"{db.ROMANIAN_FLAG} {e['osu_username']}" for e in entries
+            ]
+            noun = "players"
+        else:
+            lines = [
+                f"**{team}** — {', '.join(names)}"
+                for team, names in db.team_members(
+                    entries, db.get_teammates(row["id"])
+                )
+            ]
+            noun = "teams"
+
+        def page_embed(text: str, page: int, pages: int) -> discord.Embed:
+            embed = discord.Embed(
+                title=f"📋 {row['name']} — lineup",
+                description=text or "Nobody yet.",
+                color=discord.Color.gold(),
+            )
+            embed.set_footer(text=f"{len(lines)} {noun}")
+
+            return embed
+
+        await send_pages(
+            interaction,
+            line_pages(lines, page_embed, per_page=15),
+            ephemeral=True,
+        )
 
 
 # --------------------------------------------------

@@ -31,8 +31,10 @@ from utils import tournament_skill as skill
 from utils import tournament_submit as submit
 from utils import tournament_social as social
 from utils import tournament_live as tlive
+from views.paging import Pager, line_pages, send_pages
 from views.tournament import (
     FollowButton,
+    LineupButton,
     HubPageButton,
     HubSelect,
     LFTButton,
@@ -1167,15 +1169,36 @@ def tournament_detail_embed(
             inline=False,
         )
 
-    shown = sum(chunk.count("\n") + 1 for chunk in chunks[:3])
+    return embed
 
-    if shown < len(text_lines):
-        embed.set_footer(
-            text=f"{len(text_lines) - shown} more match(es): use the "
-            "match list file."
+
+def tournament_detail_pages(
+    profile: stats.Profile,
+    item,
+    lines,
+) -> list[discord.Embed]:
+    """The detail embed, then more pages when there are many matches."""
+
+    first = tournament_detail_embed(profile, item, lines)
+    chunks = stats.chunk_lines([stats.match_line_text(l) for l in lines])
+    pages = [first]
+
+    for start in range(3, len(chunks), 3):
+        embed = discord.Embed(
+            title=f"{item.name} — {profile.username}",
+            color=discord.Color.gold(),
         )
 
-    return embed
+        for index, chunk in enumerate(chunks[start : start + 3]):
+            embed.add_field(
+                name="Matches (cont.)" if index == 0 else "\u200b",
+                value=chunk,
+                inline=False,
+            )
+
+        pages.append(embed)
+
+    return pages
 
 
 def _participant_finish(
@@ -1192,6 +1215,69 @@ def _participant_finish(
         return f"Reached {participant.round_reached}"
 
     return ""
+
+
+def wiki_player_lines(page: wiki_data.Wiki) -> list[str]:
+    """The wiki's Romanian players, one line per team."""
+
+    row = page.tournament
+    groups: dict[str, list[wiki_data.Participant]] = {}
+
+    for participant in page.participants:
+        key = participant.team or participant.username
+        groups.setdefault(key, []).append(participant)
+
+    lines = []
+
+    for key, members in groups.items():
+        names = ", ".join(member.username for member in members)
+        finish = next(
+            (
+                text
+                for text in (
+                    _participant_finish(member, row["teams"])
+                    for member in members
+                )
+                if text
+            ),
+            "",
+        )
+
+        # Solo tournaments: a player's own name is not a team.
+        is_team = bool(members[0].team) and not all(
+            db.normalize_name(member.team or "")
+            == db.normalize_name(member.username)
+            for member in members
+        )
+        head = f"**{key}** — {names}" if is_team else f"**{names}**"
+        lines.append(head + (f" · {finish}" if finish else ""))
+
+    return lines
+
+
+def wiki_pages(page: wiki_data.Wiki) -> list[discord.Embed]:
+    """The wiki embed, then more pages for the teams it cut off."""
+
+    first = wiki_embed(page)
+    chunks = stats.chunk_lines(wiki_player_lines(page))
+    pages = [first]
+
+    for start in range(3, len(chunks), 3):
+        embed = discord.Embed(
+            title=f"📖 {page.tournament['name']}",
+            color=discord.Color.gold(),
+        )
+
+        for index, chunk in enumerate(chunks[start : start + 3]):
+            embed.add_field(
+                name="🇷🇴 Romanian players (cont.)" if index == 0 else "\u200b",
+                value=chunk,
+                inline=False,
+            )
+
+        pages.append(embed)
+
+    return pages
 
 
 def wiki_embed(page: wiki_data.Wiki) -> discord.Embed:
@@ -1295,36 +1381,7 @@ def wiki_embed(page: wiki_data.Wiki) -> discord.Embed:
         )
 
     # Romanian players, grouped by team.
-    groups: dict[str, list[wiki_data.Participant]] = {}
-
-    for participant in page.participants:
-        key = participant.team or participant.username
-        groups.setdefault(key, []).append(participant)
-
-    lines = []
-
-    for key, members in groups.items():
-        names = ", ".join(member.username for member in members)
-        finish = next(
-            (
-                text
-                for text in (
-                    _participant_finish(member, row["teams"])
-                    for member in members
-                )
-                if text
-            ),
-            "",
-        )
-
-        # Solo tournaments: a player's own name is not a team.
-        is_team = bool(members[0].team) and not all(
-            db.normalize_name(member.team or "")
-            == db.normalize_name(member.username)
-            for member in members
-        )
-        head = f"**{key}** — {names}" if is_team else f"**{names}**"
-        lines.append(head + (f" · {finish}" if finish else ""))
+    lines = wiki_player_lines(page)
 
     chunks = stats.chunk_lines(lines)
 
@@ -1344,7 +1401,7 @@ def wiki_embed(page: wiki_data.Wiki) -> discord.Embed:
     if len(lines) > shown:
         embed.add_field(
             name="…",
-            value=f"and {len(lines) - shown} more team(s).",
+            value=f"and {len(lines) - shown} more team(s): use ▶ below.",
             inline=False,
         )
 
@@ -1425,6 +1482,41 @@ def wiki_index_embed(
     return embed
 
 
+def history_line(item) -> str:
+    """One line of a player's tournament history."""
+
+    parts = [f"**{item.name}**"]
+
+    if item.first_played:
+        try:
+            parts.append(discord_timestamp(item.first_played, "d"))
+        except ValueError:
+            pass
+
+    if item.team:
+        parts.append(item.team)
+
+    if item.placement in (1, 2):
+        parts.append(
+            "🥇 Winner" if item.placement == 1 else "🥈 Runner-up"
+        )
+    elif item.round_reached:
+        parts.append(
+            f"reached {item.round_reached}"
+            + (f" of {item.teams} teams" if item.teams else "")
+        )
+
+    if (
+        item.qualifier
+        and not item.matches
+        and not item.round_reached
+        and not item.placement
+    ):
+        parts.append("did not get past qualifiers")
+
+    return "• " + " — ".join(parts)
+
+
 class WikiIndexView(discord.ui.View):
     """Pages of the wiki's list of tournaments."""
 
@@ -1492,13 +1584,17 @@ async def resolve_romanian_names(
     return found
 
 
+PICKER_SIZE = 25  # options a select menu can hold
+
+
 class TournamentPicker(discord.ui.Select):
-    def __init__(self, profile: stats.Profile):
+    def __init__(self, profile: stats.Profile, page: int = 0):
         self.profile = profile
 
         options = []
+        start = page * PICKER_SIZE
 
-        for item in profile.history[:25]:
+        for item in profile.history[start : start + PICKER_SIZE]:
             _, finish = stats.finish_text(item)
             record = (
                 f"{item.wins}W-{item.losses}L"
@@ -1517,8 +1613,13 @@ class TournamentPicker(discord.ui.Select):
                 )
             )
 
+        total = max(1, -(-len(profile.history) // PICKER_SIZE))
+        label = (
+            f" ({page + 1}/{total})" if total > 1 else ""
+        )
+
         super().__init__(
-            placeholder="See what they did in a tournament…",
+            placeholder="See what they did in a tournament…" + label,
             options=options,
         )
 
@@ -1549,8 +1650,9 @@ class TournamentPicker(discord.ui.Select):
             tournament_id,
         )
 
-        await interaction.response.send_message(
-            embed=tournament_detail_embed(self.profile, item, lines),
+        await send_pages(
+            interaction,
+            tournament_detail_pages(self.profile, item, lines),
             ephemeral=True,
         )
 
@@ -1560,7 +1662,77 @@ class ProfileView(discord.ui.View):
         super().__init__(timeout=900)
 
         self.profile = profile
-        self.add_item(TournamentPicker(profile))
+        self.pick_page = 0
+        self.pick_pages = max(1, -(-len(profile.history) // PICKER_SIZE))
+        self.picker = TournamentPicker(profile)
+        self.add_item(self.picker)
+
+        # Past 25 tournaments the menu is turned page by page.
+        if self.pick_pages == 1:
+            self.remove_item(self.older)
+            self.remove_item(self.newer)
+        else:
+            self._sync_pick()
+
+    def _sync_pick(self) -> None:
+        self.newer.disabled = self.pick_page <= 0
+        self.older.disabled = self.pick_page >= self.pick_pages - 1
+
+    async def _turn_menu(
+        self, interaction: discord.Interaction, step: int
+    ) -> None:
+        self.pick_page = min(
+            max(self.pick_page + step, 0), self.pick_pages - 1
+        )
+        self.remove_item(self.picker)
+        self.picker = TournamentPicker(self.profile, self.pick_page)
+        self.add_item(self.picker)
+        self._sync_pick()
+        await interaction.response.edit_message(view=self)
+
+    @discord.ui.button(
+        label="Newer",
+        emoji="◀",
+        style=discord.ButtonStyle.secondary,
+        row=1,
+    )
+    async def newer(self, interaction, button) -> None:
+        await self._turn_menu(interaction, -1)
+
+    @discord.ui.button(
+        label="Older",
+        emoji="▶",
+        style=discord.ButtonStyle.secondary,
+        row=1,
+    )
+    async def older(self, interaction, button) -> None:
+        await self._turn_menu(interaction, 1)
+
+    @discord.ui.button(
+        label="All tournaments",
+        emoji="📜",
+        style=discord.ButtonStyle.secondary,
+        row=1,
+    )
+    async def all_tournaments(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button,
+    ) -> None:
+        title = f"Tournament History — {self.profile.username}"
+
+        def page_embed(text: str, page: int, pages: int) -> discord.Embed:
+            return EmbedFactory.info(title, text)
+
+        await send_pages(
+            interaction,
+            line_pages(
+                [history_line(i) for i in self.profile.history],
+                page_embed,
+                per_page=12,
+            ),
+            ephemeral=True,
+        )
 
     @discord.ui.button(
         label="Match list (.txt)",
@@ -2262,6 +2434,7 @@ class Tournaments(commands.Cog):
         # custom_id tells us which tournament it belongs to.
         self.bot.add_dynamic_items(
             FollowButton,
+            LineupButton,
             UnfollowButton,
             LFTButton,
             LFTDoneButton,
@@ -3267,7 +3440,7 @@ class Tournaments(commands.Cog):
 
         lines = []
 
-        for row in rows[:25]:
+        for row in rows:
             when = (
                 f" • closes "
                 f"{discord_timestamp(row['registration_deadline'], 'R')}"
@@ -3276,10 +3449,14 @@ class Tournaments(commands.Cog):
             )
             lines.append(f"**{row['name']}** (#{row['id']}){when}")
 
-        await interaction.response.send_message(
-            embed=EmbedFactory.info(
-                "Tournaments You Follow",
-                "\n".join(lines),
+        await send_pages(
+            interaction,
+            line_pages(
+                lines,
+                lambda text, page, pages: EmbedFactory.info(
+                    "Tournaments You Follow", text
+                ),
+                per_page=15,
             ),
             ephemeral=True,
         )
@@ -4302,51 +4479,27 @@ class Tournaments(commands.Cog):
             )
             return
 
-        lines = []
-
-        for item in items[:15]:
-            parts = [f"**{item.name}**"]
-
-            if item.first_played:
-                try:
-                    parts.append(
-                        discord_timestamp(item.first_played, "d")
-                    )
-                except ValueError:
-                    pass
-
-            if item.team:
-                parts.append(item.team)
-
-            if item.placement in (1, 2):
-                parts.append("🥇 Winner" if item.placement == 1 else "🥈 Runner-up")
-            elif item.round_reached:
-                parts.append(
-                    f"reached {item.round_reached}"
-                    + (f" of {item.teams} teams" if item.teams else "")
-                )
-
-            if (
-                item.qualifier
-                and not item.matches
-                and not item.round_reached
-                and not item.placement
-            ):
-                parts.append("did not get past qualifiers")
-
-            lines.append("• " + " — ".join(parts))
-
-        embed = EmbedFactory.info(
-            f"Tournament History — {username}",
-            "\n".join(lines),
-        )
-
-        embed.set_footer(
-            text=f"{len(items)} tournament(s) • "
+        footer = (
+            f"{len(items)} tournament(s) • "
             "from imported and hosted tournaments"
         )
 
-        await interaction.response.send_message(embed=embed)
+        def page_embed(text: str, page: int, pages: int) -> discord.Embed:
+            embed = EmbedFactory.info(
+                f"Tournament History — {username}", text
+            )
+            embed.set_footer(text=footer)
+
+            return embed
+
+        await send_pages(
+            interaction,
+            line_pages(
+                [history_line(item) for item in items],
+                page_embed,
+                per_page=12,
+            ),
+        )
 
     @tournament.command(
         name="inspect",
@@ -5073,9 +5226,7 @@ class Tournaments(commands.Cog):
             )
             return
 
-        await interaction.response.send_message(
-            embed=wiki_embed(wiki_data.build(row)),
-        )
+        await send_pages(interaction, wiki_pages(wiki_data.build(row)))
 
     @tournament.command(
         name="wiki-edit",
@@ -5249,10 +5400,11 @@ class Tournaments(commands.Cog):
             )
             return
 
-        await interaction.response.send_message(
-            content="Updated: " + ", ".join(changes) + ".",
-            embed=wiki_embed(wiki_data.build(row)),
+        await send_pages(
+            interaction,
+            wiki_pages(wiki_data.build(row)),
             ephemeral=True,
+            content="Updated: " + ", ".join(changes) + ".",
         )
 
     @app_commands.command(
