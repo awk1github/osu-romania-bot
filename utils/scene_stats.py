@@ -9,7 +9,6 @@ have no match data.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -775,7 +774,6 @@ def top_scores(guild_id: int, limit: int = 5) -> list[ScoreLine]:
 # --------------------------------------------------
 
 MIN_MAPS_FOR_COST = 3
-PARTICIPATION_BONUS = 0.3
 
 
 @dataclass(slots=True)
@@ -799,11 +797,11 @@ def match_performances(
     """
     Match cost of every Romanian player in every match, best first.
 
-    Per map the player's score is divided by the average of everyone
-    who scored on it; the cost is the average of those ratios times a
-    bonus for playing many of the match's maps:
-    1 + 0.3 * sqrt(maps played / maps in the match).
-    Only valid scores are used.
+    The osu!plus / match history formula: 2 / (n + 2) * sum(s_i / m_i)
+    where n is the number of maps in the match, s_i the player's score
+    on map i (0 when they did not play it) and m_i the average score
+    of everyone who played map i. Only valid scores are used, and a
+    player needs at least `min_maps` maps to be listed.
     """
 
     names = skill.romanian_names()
@@ -842,9 +840,6 @@ def match_performances(
         ratios: dict[int, list[float]] = {}
 
         for scores in games.values():
-            if len(scores) < 2:
-                continue
-
             average = sum(score for _, score in scores) / len(scores)
 
             if average <= 0:
@@ -857,9 +852,7 @@ def match_performances(
             if osu_id not in names or len(values) < min_maps:
                 continue
 
-            cost = (sum(values) / len(values)) * (
-                1 + PARTICIPATION_BONUS * math.sqrt(len(values) / total)
-            )
+            cost = 2 / (total + 2) * sum(values)
             points = (
                 f"{info['points_a']}-{info['points_b']}"
                 if info["points_a"] is not None
@@ -949,10 +942,9 @@ def performances_embed(
         )
 
     embed.set_footer(
-        text="Valid scores only (NoFail + ScoreV2). Match cost = average "
-        "of score ÷ map average, times 1 + 0.3·√(maps played ÷ maps in "
-        "the match); at least "
-        f"{MIN_MAPS_FOR_COST} maps."
+        text="Valid scores only (NoFail + ScoreV2). Match cost = "
+        "2/(n+2) · Σ score ÷ map average, n = maps in the match; at least "
+        f"{MIN_MAPS_FOR_COST} maps played."
     )
 
     return embed
