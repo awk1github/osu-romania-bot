@@ -218,6 +218,19 @@ def _is_rank_cell(rows: list[Row], r: int, c: int) -> bool:
     if "." in text:
         return True
 
+    value = int(text.replace(",", ""))
+
+    # A counter column (…, 133, 134, 135…): a neighbour in the column
+    # is the number before or after it.
+    for rr in (r - 1, r + 1):
+        if 0 <= rr < len(rows) and c < len(rows[rr]):
+            other = _visible(rows[rr][c]).replace(",", "")
+
+            if other.replace(".", "", 1).isdigit() and (
+                abs(float(other) - value) == 1
+            ):
+                return True
+
     if r == 0 or c >= len(rows[r - 1]):
         return False
 
