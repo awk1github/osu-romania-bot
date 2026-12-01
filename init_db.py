@@ -468,7 +468,12 @@ ON tournament_match_scores (osu_id);
 def initialize_database() -> None:
     DATABASE_DIR.mkdir(parents=True, exist_ok=True)
 
-    with sqlite3.connect(DATABASE_PATH) as connection:
+    with sqlite3.connect(DATABASE_PATH, timeout=30) as connection:
+        # Write-ahead logging: readers (hub statistics, leaderboards)
+        # no longer block writers (achievement snapshots, settings),
+        # which was causing "database is locked". The mode is stored in
+        # the database file, so every connection benefits.
+        connection.execute("PRAGMA journal_mode = WAL")
         connection.executescript(SCHEMA)
         connection.commit()
 

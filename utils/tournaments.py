@@ -144,9 +144,16 @@ def connect() -> closing:
             ...
     """
 
-    connection = sqlite3.connect(DATABASE_PATH)
+    # Wait for a lock for up to 30 seconds instead of failing after 5:
+    # other parts of the bot write to the same file.
+    connection = sqlite3.connect(DATABASE_PATH, timeout=30)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
+
+    try:
+        connection.execute("PRAGMA journal_mode = WAL")
+    except sqlite3.OperationalError:
+        pass  # already set by init_db; switching needs an idle database
 
     return closing(connection)
 
