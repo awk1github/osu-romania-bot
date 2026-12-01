@@ -10,6 +10,7 @@ having to be registered one by one.
 from __future__ import annotations
 
 import asyncio
+import io
 import re
 import sqlite3
 from datetime import datetime, timezone
@@ -668,12 +669,15 @@ HUB_PAGES = {
     "players": ("Players", "🔥"),
     "records": ("Records", "🏆"),
     "rankings": ("Rankings", "🏅"),
-    "maps": ("Map pool", "🗺️"),
+    "perf": ("Performances", "🎯"),
     "versus": ("Head to head", "⚔️"),
     "mine": ("My stats", "🙋"),
 }
 
 _map_titles: dict[int, str] = {}
+
+# Beatmap titles looked up for one report; the rest show their ids.
+MAX_TITLE_LOOKUPS = 40
 
 
 async def map_titles(beatmap_ids: list[int]) -> dict[int, str]:
@@ -761,8 +765,17 @@ class VersusModal(discord.ui.Modal, title="Head to head"):
             picked[0],
             picked[1],
         )
+        titles = await map_titles(result.beatmap_ids[:MAX_TITLE_LOOKUPS])
+        report = await asyncio.to_thread(
+            scene_stats.versus_text, result, titles
+        )
+        name = f"{picked[0][1]}-vs-{picked[1][1]}".replace(" ", "_")
         await interaction.followup.send(
-            embed=scene_stats.versus_embed(result), ephemeral=True
+            embed=scene_stats.versus_embed(result),
+            file=discord.File(
+                io.BytesIO(report.encode("utf-8")), filename=f"{name}.txt"
+            ),
+            ephemeral=True,
         )
 
 
@@ -833,20 +846,23 @@ class HubPageButton(
             )
         elif self.page == "rankings":
             embeds = await asyncio.to_thread(scene_stats.rankings_embeds)
-        elif self.page == "maps":
-            stats, mods = await asyncio.to_thread(
-                scene_stats.map_stats, guild_id
-            )
-            titles = await map_titles(scene_stats.listed_maps(stats))
-            embeds = [scene_stats.map_pool_embed(stats, mods, titles)]
-        elif self.page == "records":
-            embeds = [
-                await asyncio.to_thread(
-                    lambda: scene_stats.records_embed(
-                        scene_stats.records(guild_id)
-                    )
+        elif self.page == "perf":
+            scores, perfs = await asyncio.to_thread(
+                lambda: (
+                    scene_stats.top_scores(guild_id, 5),
+                    scene_stats.match_performances(guild_id),
                 )
+            )
+            titles = await map_titles(
+                scene_stats.performance_map_ids(scores)
+            )
+            embeds = [
+                scene_stats.performances_embed(scores, perfs, titles)
             ]
+        elif self.page == "records":
+            data = await asyncio.to_thread(scene_stats.records, guild_id)
+            titles = await map_titles(scene_stats.record_map_ids(data))
+            embeds = [scene_stats.records_embed(data, titles)]
         elif self.page == "mine":
             account = scene_stats.linked_account(interaction.user.id)
 
@@ -859,12 +875,23 @@ class HubPageButton(
                     )
                 ]
             else:
+                mine = await asyncio.to_thread(
+                    lambda: scene_stats.player_stats(guild_id).get(
+                        account["osu_id"]
+                    )
+                )
+                titles = (
+                    await map_titles([mine.best_beatmap])
+                    if mine and mine.best_beatmap
+                    else {}
+                )
                 embeds = [
                     await asyncio.to_thread(
                         scene_stats.my_stats_embed,
                         account["osu_id"],
                         account["osu_username"],
                         guild_id,
+                        titles,
                     )
                 ]
         else:

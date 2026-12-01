@@ -207,9 +207,10 @@ def tier_starts(
 # --------------------------------------------------
 
 # Tournament standard: NoFail and ScoreV2 on. ScoreV2 scores stay
-# around one million (times the mod multipliers); anything far above
-# that was set under another scoring and would wreck the ratings.
-MAX_VALID_SCORE = 2_000_000
+# around one million; HDHRDT together reach about 1.26 million (a bit
+# more with spin bonus), so anything above 1.3 million was set under
+# another scoring and would wreck the ratings.
+MAX_VALID_SCORE = 1_300_000
 
 
 def valid_sql(conn, alias: str = "s") -> str:
