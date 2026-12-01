@@ -55,6 +55,47 @@ def recent_months(now: datetime, count: int = MONTHS_SHOWN) -> list[str]:
     return months[::-1]
 
 
+def known_ranks() -> dict[int, int]:
+    """osu id -> latest global rank the bot has stored for the player."""
+
+    ranks: dict[int, int] = {}
+
+    with db.connect() as conn:
+        for table in ("osu_accounts", "osu_counties", "achievement_snapshots"):
+            for row in conn.execute(
+                f"SELECT osu_id, global_rank FROM {table}"
+                " WHERE global_rank IS NOT NULL AND global_rank > 0"
+            ):
+                ranks.setdefault(row["osu_id"], row["global_rank"])
+
+    return ranks
+
+
+def scoped_names(scope: "db.Scope | int") -> dict[int, str]:
+    """
+    Romanian players a stats page may show. On a digit hub only the
+    players whose current rank fits that bracket stay; players with
+    no stored rank are kept, since there is nothing to judge them by.
+    """
+
+    names = skill.romanian_names()
+    bracket = db.as_scope(scope).bracket
+    digits = db.DIGIT_BRACKETS.get(bracket or "")
+
+    if digits is None:
+        return names
+
+    _, low, high = digits
+    ranks = known_ranks()
+
+    return {
+        osu_id: name
+        for osu_id, name in names.items()
+        if osu_id not in ranks
+        or (ranks[osu_id] >= low and (high is None or ranks[osu_id] <= high))
+    }
+
+
 def overview(
     scope: "db.Scope | int", now: datetime | None = None
 ) -> Overview:
@@ -125,7 +166,7 @@ def overview(
         if top and top["n"] > 1:
             data.top_map = (top["b"], top["n"])
 
-    names = skill.romanian_names()
+    names = scoped_names(scope)
 
     with db.connect() as conn:
         in_scope = {
@@ -488,7 +529,7 @@ def player_stats(
 
     scope = db.as_scope(guild_id)
     guild_id = scope.guild_id
-    names = skill.romanian_names()
+    names = scoped_names(scope)
     since = cutoff_text(days, now)
     stats: dict[int, PlayerStat] = {}
     results: dict[int, list[bool]] = {}
@@ -754,7 +795,7 @@ def top_scores(guild_id: "db.Scope | int", limit: int = 5) -> list[ScoreLine]:
     scope = db.as_scope(guild_id)
     guild_id = scope.guild_id
     extra = db.scope_extra(scope, "t.id")
-    names = skill.romanian_names()
+    names = scoped_names(scope)
 
     with db.connect() as conn:
         rows = conn.execute(
@@ -836,7 +877,7 @@ def match_performances(
     scope = db.as_scope(guild_id)
     guild_id = scope.guild_id
     extra = db.scope_extra(scope, "t.id")
-    names = skill.romanian_names()
+    names = scoped_names(scope)
 
     with db.connect() as conn:
         rows = conn.execute(
