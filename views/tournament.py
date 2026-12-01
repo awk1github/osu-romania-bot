@@ -19,6 +19,7 @@ import discord
 
 from utils import pool_stats
 from utils import scene_stats
+from utils import tournament_live as tlive
 from utils import tournaments as db
 from utils.embeds import EmbedFactory
 from utils.osu_api import OsuAPI
@@ -666,6 +667,7 @@ class HubSelect(
 
 HUB_PAGES = {
     "overview": ("Scene overview", "📊"),
+    "schedule": ("Schedule", "🗓️"),
     "teams": ("Teams & standings", "👥"),
     "players": ("Players", "🔥"),
     "records": ("Records", "🏆"),
@@ -836,6 +838,10 @@ class HubPageButton(
                         scene_stats.overview(guild_id)
                     )
                 )
+            ]
+        elif self.page == "schedule":
+            embeds = [
+                await asyncio.to_thread(tlive.upcoming_embed, guild_id)
             ]
         elif self.page == "players":
             embeds = await asyncio.to_thread(

@@ -308,16 +308,31 @@ CREATE TABLE IF NOT EXISTS tournament_pool_info (
     label TEXT
 );
 
--- Live feed: where a tournament's schedule and results are posted.
-CREATE TABLE IF NOT EXISTS tournament_live (
+-- The channel where matches are announced and followed live.
+CREATE TABLE IF NOT EXISTS guild_feed (
+    guild_id INTEGER PRIMARY KEY,
+    channel_id INTEGER NOT NULL
+);
+
+-- 0 until the first sheet sync has stored the lobbies that already
+-- exist (they are not announced one by one).
+CREATE TABLE IF NOT EXISTS tournament_sync (
     tournament_id INTEGER PRIMARY KEY
         REFERENCES tournaments (id) ON DELETE CASCADE,
-    guild_id INTEGER NOT NULL,
-    channel_id INTEGER NOT NULL,
-    schedule_message_id INTEGER,
-    -- 0 until the first sync has stored the matches that already
-    -- exist (they are not announced one by one).
     baselined INTEGER NOT NULL DEFAULT 0
+);
+
+-- A match posted in the feed channel: its message, lobby and state
+-- (announced -> live -> done, or expired).
+CREATE TABLE IF NOT EXISTS feed_matches (
+    tournament_id INTEGER NOT NULL
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    match_key TEXT NOT NULL,
+    channel_id INTEGER NOT NULL,
+    message_id INTEGER,
+    mp_id INTEGER,
+    state TEXT NOT NULL DEFAULT 'announced',
+    PRIMARY KEY (tournament_id, match_key)
 );
 
 -- Matches of the sheet's schedule tabs.
@@ -332,6 +347,8 @@ CREATE TABLE IF NOT EXISTS tournament_schedule (
     team2 TEXT,
     romanian INTEGER NOT NULL DEFAULT 0,
     played INTEGER NOT NULL DEFAULT 0,
+    mp_id INTEGER,
+    twitch TEXT,
     PRIMARY KEY (tournament_id, match_key)
 );
 

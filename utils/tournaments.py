@@ -169,6 +169,11 @@ def ensure_tables() -> None:
         )
         _add_missing_columns(
             connection,
+            "tournament_schedule",
+            {"mp_id": "INTEGER", "twitch": "TEXT"},
+        )
+        _add_missing_columns(
+            connection,
             "tournaments",
             {
                 "imported": "INTEGER NOT NULL DEFAULT 0",

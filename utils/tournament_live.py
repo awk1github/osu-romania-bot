@@ -233,6 +233,45 @@ class ScheduleItem:
     team1: str
     team2: str
     played: bool
+    # The lobby the sheet links for this match, if any.
+    mp_id: int | None = None
+    twitch: str | None = None
+
+
+_TWITCH = re.compile(r"twitch\.tv/([A-Za-z0-9_]{3,25})", re.IGNORECASE)
+_NOT_CHANNELS = {"videos", "directory", "downloads", "p", "settings"}
+
+
+def twitch_links(cells: Iterable[sheet.Cell]) -> list[str]:
+    """Twitch channel addresses in cells (visible text, formula or
+    hyperlink), in order and without repeats."""
+
+    found: dict[str, str] = {}
+
+    for cell in cells:
+        for part in cell:
+            for match in _TWITCH.finditer(part or ""):
+                name = match.group(1)
+
+                if name.lower() not in _NOT_CHANNELS:
+                    found.setdefault(
+                        name.lower(), f"https://twitch.tv/{name}"
+                    )
+
+    return list(found.values())
+
+
+def sheet_twitch(tabs: Iterable[tuple[str, list[sheet.Row]]]) -> str | None:
+    """The tournament's stream, when the sheet names exactly one."""
+
+    found: dict[str, str] = {}
+
+    for _, rows in tabs:
+        for row in rows:
+            for link in twitch_links(row):
+                found.setdefault(link.lower(), link)
+
+    return next(iter(found.values())) if len(found) == 1 else None
 
 
 def _text(cell: sheet.Cell) -> str:
@@ -366,14 +405,20 @@ def scan_schedule(
                 continue
 
             seen.add(key)
-            played = any(
-                importer.extract_match_ids(text)
+            lobbies = [
+                match_id
                 for cell in row
                 for text in cell
                 if text
-            )
+                for match_id in importer.extract_match_ids(text)
+            ]
+            streams = twitch_links(row)
             items.append(
-                ScheduleItem(key, row_stage, when, team1, team2, played)
+                ScheduleItem(
+                    key, row_stage, when, team1, team2, bool(lobbies),
+                    lobbies[0] if lobbies else None,
+                    streams[0] if streams else None,
+                )
             )
 
     return items
@@ -383,36 +428,43 @@ def scan_schedule(
 # STORAGE
 # --------------------------------------------------
 
-def get_live(tournament_id: int):
+ANNOUNCE_BEFORE = timedelta(minutes=20)   # post the match this early
+ANNOUNCE_LATE = timedelta(minutes=45)     # ... or up to this late
+DISCOVER_FROM = timedelta(minutes=10)     # start looking for the lobby
+LOBBY_WINDOW = timedelta(hours=4)         # lobby must start near the slot
+EXPIRE_AFTER = timedelta(hours=6)         # give up on a match
+HUB_LINES = 4
+
+
+def _iso(moment: datetime) -> str:
+    return moment.isoformat(timespec="seconds")
+
+
+def get_feed_channel(guild_id: int) -> int | None:
     with db.connect() as conn:
-        return conn.execute(
-            "SELECT * FROM tournament_live WHERE tournament_id = ?",
-            (tournament_id,),
+        row = conn.execute(
+            "SELECT channel_id FROM guild_feed WHERE guild_id = ?",
+            (guild_id,),
         ).fetchone()
 
+    return row["channel_id"] if row else None
 
-def set_live(tournament_id: int, guild_id: int, channel_id: int) -> None:
+
+def set_feed_channel(guild_id: int, channel_id: int) -> None:
     with db.connect() as conn:
         conn.execute(
-            """
-            INSERT INTO tournament_live (tournament_id, guild_id, channel_id)
-            VALUES (?, ?, ?)
-            ON CONFLICT(tournament_id) DO UPDATE SET
-                channel_id = excluded.channel_id,
-                schedule_message_id = CASE
-                    WHEN tournament_live.channel_id = excluded.channel_id
-                    THEN tournament_live.schedule_message_id END
-            """,
-            (tournament_id, guild_id, channel_id),
+            "INSERT INTO guild_feed (guild_id, channel_id) VALUES (?, ?)"
+            " ON CONFLICT(guild_id) DO UPDATE SET"
+            " channel_id = excluded.channel_id",
+            (guild_id, channel_id),
         )
         conn.commit()
 
 
-def clear_live(tournament_id: int) -> None:
+def clear_feed_channel(guild_id: int) -> None:
     with db.connect() as conn:
         conn.execute(
-            "DELETE FROM tournament_live WHERE tournament_id = ?",
-            (tournament_id,),
+            "DELETE FROM guild_feed WHERE guild_id = ?", (guild_id,)
         )
         conn.commit()
 
@@ -436,6 +488,7 @@ def save_schedule(
     tournament_id: int,
     items: list[ScheduleItem],
     romanian: Callable[[str], bool],
+    default_twitch: str | None = None,
 ) -> None:
     with db.connect() as conn:
         conn.execute(
@@ -448,36 +501,65 @@ def save_schedule(
                 """
                 INSERT INTO tournament_schedule (
                     tournament_id, match_key, stage, when_utc, has_time,
-                    team1, team2, romanian, played
+                    team1, team2, romanian, played, mp_id, twitch
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     tournament_id,
                     item.key,
                     item.stage,
-                    item.when.moment.isoformat() if item.when else None,
+                    _iso(item.when.moment) if item.when else None,
                     int(item.when.has_time) if item.when else 0,
                     item.team1,
                     item.team2,
                     int(romanian(item.team1) or romanian(item.team2)),
                     int(item.played),
+                    item.mp_id,
+                    item.twitch or default_twitch,
                 ),
             )
 
         conn.commit()
 
 
-def schedule_rows(tournament_id: int) -> list:
+def schedule_row(tournament_id: int, key: str):
     with db.connect() as conn:
         return conn.execute(
-            """
-            SELECT * FROM tournament_schedule
-            WHERE tournament_id = ?
-            ORDER BY when_utc IS NULL, when_utc, match_key
-            """,
+            "SELECT * FROM tournament_schedule"
+            " WHERE tournament_id = ? AND match_key = ?",
+            (tournament_id, key),
+        ).fetchone()
+
+
+def schedule_by_mp(tournament_id: int, mp_id: int):
+    with db.connect() as conn:
+        return conn.execute(
+            "SELECT * FROM tournament_schedule"
+            " WHERE tournament_id = ? AND mp_id = ?",
+            (tournament_id, mp_id),
+        ).fetchone()
+
+
+def is_baselined(tournament_id: int) -> bool:
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT baselined FROM tournament_sync WHERE tournament_id = ?",
             (tournament_id,),
-        ).fetchall()
+        ).fetchone()
+
+    return bool(row and row["baselined"])
+
+
+def set_baselined(tournament_id: int) -> None:
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO tournament_sync (tournament_id, baselined)"
+            " VALUES (?, 1) ON CONFLICT(tournament_id)"
+            " DO UPDATE SET baselined = 1",
+            (tournament_id,),
+        )
+        conn.commit()
 
 
 def add_roster(
@@ -633,6 +715,122 @@ def store_live_match(
         conn.commit()
 
 
+# ---- upcoming matches (hub) and the feed's own rows ----------------
+
+def next_matches(
+    guild_id: int,
+    now: datetime | None = None,
+    limit: int = 12,
+) -> list:
+    """Upcoming matches of the open and running tournaments, soonest
+    first, each with its tournament's name."""
+
+    now = now or datetime.utcnow()
+
+    with db.connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT s.*, t.name AS tournament
+            FROM tournament_schedule s
+            JOIN tournaments t ON t.id = s.tournament_id
+            WHERE t.guild_id = ?
+              AND t.status IN ('registration', 'ongoing')
+              AND s.when_utc IS NOT NULL
+              AND s.played = 0
+            ORDER BY s.when_utc, s.match_key
+            """,
+            (guild_id,),
+        ).fetchall()
+
+    upcoming = [
+        row for row in rows
+        if datetime.fromisoformat(row["when_utc"])
+        + timedelta(hours=2 if row["has_time"] else 24) >= now
+    ]
+
+    return upcoming[:limit]
+
+
+def due_announcements(guild_id: int, now: datetime) -> list:
+    """Romanian matches about to start that were not posted yet."""
+
+    with db.connect() as conn:
+        return conn.execute(
+            """
+            SELECT s.*, t.name AS tournament
+            FROM tournament_schedule s
+            JOIN tournaments t ON t.id = s.tournament_id
+            LEFT JOIN feed_matches f
+              ON f.tournament_id = s.tournament_id
+             AND f.match_key = s.match_key
+            WHERE t.guild_id = ?
+              AND t.status = 'ongoing'
+              AND s.romanian = 1
+              AND s.played = 0
+              AND s.has_time = 1
+              AND s.when_utc BETWEEN ? AND ?
+              AND f.match_key IS NULL
+            ORDER BY s.when_utc
+            """,
+            (
+                guild_id,
+                _iso(now - ANNOUNCE_LATE),
+                _iso(now + ANNOUNCE_BEFORE),
+            ),
+        ).fetchall()
+
+
+def feed_row(tournament_id: int, key: str):
+    with db.connect() as conn:
+        return conn.execute(
+            "SELECT * FROM feed_matches"
+            " WHERE tournament_id = ? AND match_key = ?",
+            (tournament_id, key),
+        ).fetchone()
+
+
+def save_feed(
+    tournament_id: int,
+    key: str,
+    channel_id: int,
+    message_id: int | None,
+    mp_id: int | None = None,
+    state: str = "announced",
+) -> None:
+    with db.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO feed_matches (
+                tournament_id, match_key, channel_id, message_id,
+                mp_id, state
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(tournament_id, match_key) DO UPDATE SET
+                channel_id = excluded.channel_id,
+                message_id = excluded.message_id,
+                mp_id = COALESCE(excluded.mp_id, feed_matches.mp_id),
+                state = excluded.state
+            """,
+            (tournament_id, key, channel_id, message_id, mp_id, state),
+        )
+        conn.commit()
+
+
+def open_feed_rows(guild_id: int) -> list:
+    """Posted matches that are not finished yet."""
+
+    with db.connect() as conn:
+        return conn.execute(
+            """
+            SELECT f.*, t.name AS tournament
+            FROM feed_matches f
+            JOIN tournaments t ON t.id = f.tournament_id
+            WHERE t.guild_id = ? AND f.state IN ('announced', 'live')
+            """,
+            (guild_id,),
+        ).fetchall()
+
+
 # --------------------------------------------------
 # EMBEDS
 # --------------------------------------------------
@@ -646,13 +844,18 @@ def _stamp(row) -> str:
     return f"<t:{int(moment.timestamp())}:{style}>"
 
 
-def _line(row) -> str:
+def _line(row, with_tournament: bool = True) -> str:
     flag = f"{HOME_FLAG} " if row["romanian"] else ""
     stage = f" · {row['stage']}" if row["stage"] else ""
+    where = (
+        f"\n　↳ *{row['tournament']}*{stage}"
+        if with_tournament and "tournament" in row.keys()
+        else stage
+    )
 
     return (
         f"{flag}**{row['team1']}** vs **{row['team2']}**"
-        f" — {_stamp(row)}{stage}"
+        f" — {_stamp(row)}{where}"
     )
 
 
@@ -671,62 +874,85 @@ def _fit(lines: list[str], limit: int = 1000) -> str:
     return "\n".join(out)
 
 
-def schedule_embed(
-    name: str,
-    rows: list,
+def next_matches_card(
+    guild_id: int,
+    now: datetime | None = None,
+) -> tuple[str, str, bool] | None:
+    """A block for the hub: the next few matches and their tournaments."""
+
+    rows = next_matches(guild_id, now, HUB_LINES)
+
+    if not rows:
+        return None
+
+    return (
+        "🗓️ Next matches",
+        _fit([_line(row) for row in rows], 900),
+        False,
+    )
+
+
+def upcoming_embed(
+    guild_id: int,
     now: datetime | None = None,
 ) -> discord.Embed:
-    """Upcoming matches overall, and the Romanian ones on their own."""
+    """The hub's Schedule page: upcoming matches of all tournaments."""
 
-    now = now or datetime.utcnow()
-    upcoming = [
-        row for row in rows
-        if row["when_utc"]
-        and not row["played"]
-        and datetime.fromisoformat(row["when_utc"])
-        + timedelta(hours=2 if row["has_time"] else 24) >= now
-    ]
+    rows = next_matches(guild_id, now, 40)
     embed = discord.Embed(
-        title=f"🗓️ Schedule — {name}"[:256],
+        title="🗓️ Upcoming matches",
         color=discord.Color.blue(),
     )
 
-    if not upcoming:
+    if not rows:
         embed.description = (
-            "No upcoming matches in the schedule right now."
+            "No upcoming matches are known right now. Matches show up "
+            "here when a running tournament's sheet has a schedule."
         )
-    else:
-        shown = upcoming[:SCHEDULE_LINES]
-        embed.add_field(
-            name="Next matches",
-            value=_fit([_line(row) for row in shown]),
-            inline=False,
-        )
+        return embed
 
-        if len(upcoming) > len(shown):
-            embed.add_field(
-                name="​",
-                value=f"…and {len(upcoming) - len(shown)} more.",
-                inline=False,
-            )
+    days: dict[str, list[str]] = {}
 
-        romanian = [row for row in upcoming if row["romanian"]]
-        hidden = [row for row in romanian if row not in shown]
+    for row in rows:
+        moment = datetime.fromisoformat(row["when_utc"])
+        days.setdefault(moment.strftime("%a %d %b"), []).append(_line(row))
 
-        if hidden:
-            embed.add_field(
-                name=f"{HOME_FLAG} Romanian matches",
-                value=_fit([_line(row) for row in hidden[:8]]),
-                inline=False,
-            )
+    for day, lines in list(days.items())[:6]:
+        embed.add_field(name=day, value=_fit(lines), inline=False)
 
-    embed.set_footer(text="Times are shown in your own time zone.")
+    embed.set_footer(
+        text=f"{HOME_FLAG} = Romanian player or team. Times follow your "
+        "own time zone."
+    )
 
     return embed
 
 
-def _score_text(value: int) -> str:
-    return f"{value:,}"
+def announce_embed(row, twitch: str | None) -> discord.Embed:
+    stage = f" · {row['stage']}" if row["stage"] else ""
+    moment = datetime.fromisoformat(row["when_utc"]).replace(
+        tzinfo=timezone.utc
+    )
+    stamp = int(moment.timestamp())
+    embed = discord.Embed(
+        title=f"⏰ {row['team1']} vs {row['team2']}"[:256],
+        description=(
+            f"**{row['tournament']}**{stage}\n"
+            f"Starts <t:{stamp}:R> (<t:{stamp}:f>)"
+        ),
+        color=discord.Color.gold(),
+    )
+
+    if twitch:
+        embed.add_field(name="📺 Watch", value=twitch, inline=False)
+
+    embed.set_footer(text="This message updates as the match is played.")
+
+    return embed
+
+
+def importer_mp_url(mp_id: int) -> str:
+    return f"https://osu.ppy.sh/community/matches/{mp_id}"
 
 
 def result_embed(
@@ -734,8 +960,11 @@ def result_embed(
     summary: importer.MatchSummary,
     slots: dict[int, str],
     titles: dict[int, str],
+    live: bool = False,
+    twitch: str | None = None,
 ) -> discord.Embed:
-    """Result card: score, Romanian players and every picked map."""
+    """Match card: score, Romanian players and every picked map.
+    While `live` it shows the maps played so far."""
 
     a = summary.team_a or "Team A"
     b = summary.team_b or "Team B"
@@ -744,14 +973,17 @@ def result_embed(
         if summary.points_a is not None else "vs"
     )
     embed = discord.Embed(
-        title=f"🏁 {a} {score} {b}"[:256],
+        title=f"{'🔴 LIVE' if live else '🏁'} {a} {score} {b}"[:256],
         description=(
             f"**{name}**"
             + (f" · {summary.stage}" if summary.stage else "")
             + f"\n[Match room]({importer_mp_url(summary.mp_id)})"
         ),
-        color=discord.Color.green(),
+        color=discord.Color.red() if live else discord.Color.green(),
     )
+
+    if live and twitch:
+        embed.add_field(name="📺 Watch", value=twitch, inline=False)
 
     romanian = [
         p for p in summary.players
@@ -787,29 +1019,78 @@ def result_embed(
         winner = {"a": a, "b": b}.get(game.winner or "", None)
         link = f"https://osu.ppy.sh/b/{game.beatmap_id}"
         end = (
-            f" — **{winner}** {_score_text(max(totals.values()))}"
-            f" / {_score_text(min(totals.values()))}"
+            f" — **{winner}** {totals[game.winner]:,}"
+            f" / {totals['b' if game.winner == 'a' else 'a']:,}"
             if winner and any(totals.values()) else ""
         )
         lines.append(f"`{number}.` `{tag}` [{title}]({link}){end}")
 
     if lines:
         embed.add_field(
-            name="Picks",
+            name="Picks" if not live else "Maps so far",
             value=_fit(lines, 1020),
             inline=False,
         )
 
+    if live:
+        embed.set_footer(text="Updates after every map.")
+
     return embed
 
 
-def importer_mp_url(mp_id: int) -> str:
-    return f"https://osu.ppy.sh/community/matches/{mp_id}"
+# --------------------------------------------------
+# DISCORD: FEED
+# --------------------------------------------------
+
+def _plain(text: str | None) -> str:
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
 
 
-# --------------------------------------------------
-# SYNC
-# --------------------------------------------------
+async def recent_lobbies() -> list[dict]:
+    data = await OsuAPI.api_get(
+        "matches", params={"limit": 50, "sort": "id_desc"}
+    )
+
+    return list((data or {}).get("matches") or [])
+
+
+def find_lobby(
+    lobbies: list[dict],
+    team1: str,
+    team2: str,
+    when: datetime,
+) -> int | None:
+    """The newest lobby whose name has both teams and that started
+    around the scheduled time."""
+
+    one, two = _plain(team1), _plain(team2)
+
+    if len(one) < 2 or len(two) < 2:
+        return None
+
+    best = None
+
+    for lobby in lobbies:
+        name = _plain(lobby.get("name"))
+
+        if one not in name or two not in name:
+            continue
+
+        try:
+            start = datetime.fromisoformat(
+                str(lobby.get("start_time")).replace("Z", "+00:00")
+            ).replace(tzinfo=None)
+        except ValueError:
+            start = None
+
+        if start is not None and abs(start - when) > LOBBY_WINDOW:
+            continue
+
+        if best is None or lobby["id"] > best:
+            best = lobby["id"]
+
+    return best
+
 
 async def _post(
     channel: Any,
@@ -821,48 +1102,173 @@ async def _post(
         return None
 
 
-async def _update_schedule(
-    guild: discord.Guild,
-    row: Any,
-    cfg: Any,
-) -> None:
-    channel = guild.get_channel(cfg["channel_id"])
-
-    if channel is None:
-        return
-
-    embed = schedule_embed(row["name"], schedule_rows(row["id"]))
-    message_id = cfg["schedule_message_id"]
+async def _show(
+    channel: Any,
+    message_id: int | None,
+    embed: discord.Embed,
+) -> int | None:
+    """Edit the match's message, or post a new one when it is gone.
+    Returns the message id."""
 
     if message_id:
         try:
             message = await channel.fetch_message(message_id)
             await message.edit(embed=embed)
-            return
+            return message_id
         except discord.HTTPException:
             pass
 
     message = await _post(channel, embed=embed)
 
-    if message is not None:
-        with db.connect() as conn:
-            conn.execute(
-                "UPDATE tournament_live SET schedule_message_id = ?"
-                " WHERE tournament_id = ?",
-                (message.id, row["id"]),
-            )
-            conn.commit()
+    return message.id if message else None
 
+
+async def feed_tick(
+    bot: Any,
+    guild: discord.Guild,
+    titles: Callable[[list[int]], Awaitable[dict[int, str]]],
+    now: datetime | None = None,
+) -> None:
+    """Every minute: announce matches about to start, find their lobby,
+    and update the message after every map. Never raises."""
+
+    channel_id = get_feed_channel(guild.id)
+    channel = guild.get_channel(channel_id) if channel_id else None
+
+    if channel is None:
+        return
+
+    now = now or datetime.utcnow()
+
+    try:
+        for row in due_announcements(guild.id, now):
+            message = await _post(
+                channel, embed=announce_embed(row, row["twitch"])
+            )
+
+            if message is not None:
+                save_feed(
+                    row["tournament_id"], row["match_key"],
+                    channel.id, message.id,
+                )
+
+        lobbies: list[dict] | None = None
+        known = importer.known_player_ids()
+
+        for feed in open_feed_rows(guild.id):
+            sched = schedule_row(feed["tournament_id"], feed["match_key"])
+
+            if sched is None or not sched["when_utc"]:
+                continue
+
+            when = datetime.fromisoformat(sched["when_utc"])
+            mp_id = feed["mp_id"]
+
+            if mp_id is None:
+                if now < when - DISCOVER_FROM:
+                    continue
+
+                if now > when + EXPIRE_AFTER:
+                    save_feed(
+                        feed["tournament_id"], feed["match_key"],
+                        feed["channel_id"], feed["message_id"],
+                        None, "expired",
+                    )
+                    continue
+
+                if lobbies is None:
+                    lobbies = await recent_lobbies()
+
+                mp_id = sched["mp_id"] or find_lobby(
+                    lobbies, sched["team1"], sched["team2"], when
+                )
+
+                if mp_id is None:
+                    continue
+
+            await _track(
+                channel, feed, sched, mp_id, known, titles
+            )
+
+    except Exception as error:
+        print(f"[FEED] tick failed: {type(error).__name__}: {error}")
+
+
+def name_sides(summary: importer.MatchSummary, sched: Any) -> None:
+    """Use the schedule's team names when the lobby title has none."""
+
+    if not (summary.team_a and summary.team_b):
+        summary.team_a = summary.team_a or sched["team1"]
+        summary.team_b = summary.team_b or sched["team2"]
+
+
+async def _track(
+    channel: Any,
+    feed: Any,
+    sched: Any,
+    mp_id: int,
+    known: Any,
+    titles: Callable[[list[int]], Awaitable[dict[int, str]]],
+) -> None:
+    tid, key = feed["tournament_id"], feed["match_key"]
+    data = await importer.fetch_match(mp_id, OsuAPI.api_get)
+
+    if data is None:
+        return
+
+    ended = bool((data.get("match") or {}).get("end_time"))
+    summary = importer.summarize_match(
+        data,
+        stage=sched["stage"] or "",
+        qualifier=False,
+        known_ids=known,
+        listed={},
+        keep_all=True,
+    )
+
+    if summary is None:
+        # Nothing played yet; remember the lobby for the next minute.
+        save_feed(
+            tid, key, feed["channel_id"], feed["message_id"], mp_id,
+            "expired" if ended else "announced",
+        )
+        return
+
+    summary.mp_id = mp_id
+    name_sides(summary, sched)
+    slots = {
+        beatmap: slot
+        for _, slot, beatmap in pools.pool_of(tid) if slot
+    }
+    names = await titles([game.beatmap_id for game in summary.games])
+    embed = result_embed(
+        feed["tournament"], summary, slots, names,
+        live=not ended, twitch=sched["twitch"],
+    )
+    message_id = await _show(channel, feed["message_id"], embed)
+
+    if ended:
+        store_live_match(tid, summary)
+
+    save_feed(
+        tid, key, feed["channel_id"], message_id, mp_id,
+        "done" if ended else "live",
+    )
+
+
+# --------------------------------------------------
+# DISCORD: SHEET SYNC
+# --------------------------------------------------
 
 async def sync_tournament(
     bot: Any,
     row: Any,
-    live: bool,
     resolve: Callable[..., Awaitable[Any]],
     refresh_posts: Callable[..., Awaitable[Any]],
     titles: Callable[[list[int]], Awaitable[dict[int, str]]],
 ) -> None:
-    """One pass over a tournament's sheet. Never raises."""
+    """One pass over a tournament's sheet: lineup, pool, schedule and
+    finished lobbies. Never raises."""
 
     api_key = os.getenv("GOOGLE_API_KEY")
     tid = row["id"]
@@ -904,25 +1310,23 @@ async def sync_tournament(
         if scan.pools:
             pools.store_pool(tid, pools.pool_for_division(scan.pools, None))
 
-        cfg = get_live(tid) if live else None
-
-        if cfg is None:
-            return
-
-        # ---- schedule ----
+        # ---- schedule (the hub and the feed read it) ----
         teams = {sheet._norm(team) for _, team in scan.roster.values()}
-        items = scan_schedule(scan.tabs)
 
         def romanian(text: str) -> bool:
             key = sheet._norm(text)
             return key in teams or key in known_names
 
-        save_schedule(tid, items, romanian)
-        await _update_schedule(guild, row, cfg)
+        save_schedule(
+            tid,
+            scan_schedule(scan.tabs),
+            romanian,
+            sheet_twitch(scan.tabs),
+        )
 
-        # ---- results ----
+        # ---- finished lobbies ----
         await _sync_results(
-            guild, row, cfg, scan, known_names, id_names, titles
+            guild, row, scan, known_names, id_names, titles
         )
 
     except Exception as error:  # one bad tournament must not stop the rest
@@ -935,16 +1339,20 @@ async def sync_tournament(
 async def _sync_results(
     guild: discord.Guild,
     row: Any,
-    cfg: Any,
     scan: sheet.SheetScan,
     known_names: dict[str, int],
     id_names: dict[int, str],
     titles: Callable[[list[int]], Awaitable[dict[int, str]]],
 ) -> None:
+    """Store every finished lobby the sheet links. Lobbies with
+    Romanian players are posted in the feed channel (final card), by
+    editing the match's message when the feed followed it live."""
+
     tid = row["id"]
     done = _posted(tid)
-    first_pass = not cfg["baselined"]
-    channel = guild.get_channel(cfg["channel_id"])
+    first_pass = not is_baselined(tid)
+    channel_id = get_feed_channel(guild.id)
+    channel = guild.get_channel(channel_id) if channel_id else None
     known = importer.known_player_ids()
     slots = {beatmap: slot for _, slot, beatmap in pools.pool_of(tid) if slot}
     fetched = 0
@@ -1003,19 +1411,25 @@ async def _sync_results(
         ):
             continue
 
+        sched = schedule_by_mp(tid, link.match_id)
+        feed = feed_row(tid, sched["match_key"]) if sched else None
+
+        if feed is not None and feed["state"] == "done":
+            continue  # the feed already showed the final result
+
         names = await titles([game.beatmap_id for game in summary.games])
-        await _post(
-            channel,
-            embed=result_embed(row["name"], summary, slots, names),
+        embed = result_embed(row["name"], summary, slots, names)
+        message_id = await _show(
+            channel, feed["message_id"] if feed else None, embed
         )
+
+        if sched is not None:
+            save_feed(
+                tid, sched["match_key"], channel.id, message_id,
+                link.match_id, "done",
+            )
 
     # The first pass only records what already exists, once every
     # link has been handled.
     if first_pass and fetched < MAX_NEW_MATCHES:
-        with db.connect() as conn:
-            conn.execute(
-                "UPDATE tournament_live SET baselined = 1"
-                " WHERE tournament_id = ?",
-                (tid,),
-            )
-            conn.commit()
+        set_baselined(tid)
