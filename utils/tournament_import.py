@@ -82,6 +82,13 @@ _STAGE_FIXED = [
     # (people misspell it as 'quaterfinals')
     (re.compile(r"quar?ter\s*-?\s*finals?|qf"), "Quarterfinals", 60),
     (re.compile(r"qualifiers?|quals?"), QUALIFIERS, 10),
+    # Swiss rounds come after the qualifiers and before any playoffs;
+    # 'Swiss', 'Swiss Stage', 'Swiss Round 3', 'Swiss R3'...
+    (
+        re.compile(r"swiss(?:\s*-?\s*(?:stage|rounds?|r))?(?:\s*\d{1,2})?"),
+        "Swiss Stage",
+        25,
+    ),
     (re.compile(r"group\s*stage|groups?"), "Group Stage", 30),
     (
         re.compile(r"play\s*-?\s*ins?|play\s*-?\s*offs?"),
@@ -835,11 +842,18 @@ BRACKET_TYPES: dict[str, tuple[str, int]] = {
 }
 
 
-def bracket_label(key: str | None, group_stage: bool = False) -> str | None:
+def bracket_label(
+    key: str | None,
+    group_stage: bool = False,
+    swiss_stage: bool = False,
+) -> str | None:
     if key not in BRACKET_TYPES:
-        return None
+        return "Swiss stage" if swiss_stage else None
 
     label = BRACKET_TYPES[key][0]
+
+    if swiss_stage:
+        label = f"Swiss stage + {label}"
 
     return f"{label} + group stage" if group_stage else label
 
@@ -896,6 +910,7 @@ def store_matches(
     roster: dict[int, tuple[str, str]] | None = None,
     bracket_type: str | None = None,
     group_stage: bool = False,
+    swiss_stage: bool = False,
 ) -> dict[str, Any]:
     """
     Save matches (replacing any earlier copy of the same match), add
@@ -1101,10 +1116,16 @@ def store_matches(
         connection.execute(
             """
             UPDATE tournaments
-            SET bracket_type = ?, group_stage = ?
+            SET bracket_type = ?, group_stage = ?, swiss_stage = ?
             WHERE id = ?
             """,
-            (bracket_type, int(group_stage), tournament_id),
+            (
+                bracket_type,
+                int(group_stage),
+                # Also on when the sheet itself has a Swiss stage.
+                int(swiss_stage or "Swiss Stage" in (stage_counts or {})),
+                tournament_id,
+            ),
         )
 
         size = teams
@@ -1265,6 +1286,7 @@ class HistoryItem:
     teams: int | None = None
     bracket_type: str | None = None
     group_stage: bool = False
+    swiss_stage: bool = False
 
 
 @dataclass(slots=True)
@@ -1379,7 +1401,7 @@ def player_history(osu_id: int) -> list[HistoryItem]:
         rows = connection.execute(
             """
             SELECT t.id, t.name, t.imported, t.teams,
-                   t.bracket_type, t.group_stage,
+                   t.bracket_type, t.group_stage, t.swiss_stage,
                    m.kind, m.played_at, m.points_a, m.points_b,
                    m.team_a, m.team_b, p.side, p.played, p.osu_username
             FROM tournament_match_players p
@@ -1394,7 +1416,7 @@ def player_history(osu_id: int) -> list[HistoryItem]:
         entries = connection.execute(
             """
             SELECT t.id, t.name, t.imported, t.start_date, t.teams,
-                   t.bracket_type, t.group_stage,
+                   t.bracket_type, t.group_stage, t.swiss_stage,
                    e.team_name, e.round_reached, e.placement
             FROM tournament_entries e
             JOIN tournaments t ON t.id = e.tournament_id
@@ -1416,6 +1438,7 @@ def player_history(osu_id: int) -> list[HistoryItem]:
                 teams=row["teams"],
                 bracket_type=row["bracket_type"],
                 group_stage=bool(row["group_stage"]),
+                swiss_stage=bool(row["swiss_stage"]),
             ),
         )
 
@@ -1456,6 +1479,7 @@ def player_history(osu_id: int) -> list[HistoryItem]:
                 teams=row["teams"],
                 bracket_type=row["bracket_type"],
                 group_stage=bool(row["group_stage"]),
+                swiss_stage=bool(row["swiss_stage"]),
             ),
         )
         item.team = item.team or row["team_name"]

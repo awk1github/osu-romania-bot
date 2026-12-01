@@ -1143,6 +1143,7 @@ def tournament_detail_embed(
     format_label = importer.bracket_label(
         item.bracket_type,
         item.group_stage,
+        item.swiss_stage,
     )
 
     if format_label:
@@ -1217,10 +1218,14 @@ def wiki_embed(page: wiki_data.Wiki) -> discord.Embed:
     format_label = importer.bracket_label(
         row["bracket_type"],
         bool(row["group_stage"]),
+        bool(row["swiss_stage"]),
     )
 
     if bracket and row["group_stage"] and format_label:
         bracket = f"{bracket} + group stage"
+
+    if bracket and row["swiss_stage"]:
+        bracket = f"Swiss stage + {bracket}"
 
     if bracket:
         facts.append(f"**Bracket size:** {bracket}")
@@ -3297,6 +3302,7 @@ class Tournaments(commands.Cog):
         name="Tournament name, e.g. 6 Digit World Cup 2025.",
         bracket="Bracket type (leave empty to guess it from the sheet).",
         group_stage="The tournament had a group stage after qualifiers.",
+        swiss_stage="The tournament had a Swiss stage (also detected from the sheet).",
     )
     @app_commands.choices(
         bracket=[
@@ -3311,6 +3317,7 @@ class Tournaments(commands.Cog):
         name: app_commands.Range[str, 3, 100],
         bracket: str | None = None,
         group_stage: bool = False,
+        swiss_stage: bool = False,
     ) -> None:
         member = interaction.user
         guild = interaction.guild
@@ -3337,6 +3344,7 @@ class Tournaments(commands.Cog):
             name,
             bracket,
             group_stage,
+            swiss_stage,
         )
 
     async def import_and_report(
@@ -3348,6 +3356,7 @@ class Tournaments(commands.Cog):
         name: str,
         bracket: str | None = None,
         group_stage: bool = False,
+        swiss_stage: bool = False,
     ) -> bool:
         """
         Run an import for an administrator and tell them how it went.
@@ -3393,6 +3402,7 @@ class Tournaments(commands.Cog):
                     api_key,
                     bracket,
                     group_stage,
+                    swiss_stage,
                 )
                 ok = True
             except importer.SheetImportError as error:
@@ -3434,6 +3444,7 @@ class Tournaments(commands.Cog):
         api_key: str,
         bracket: str | None = None,
         group_stage: bool = False,
+        swiss_stage: bool = False,
     ) -> discord.Embed:
         sheet_id = importer.parse_sheet_id(sheet_url)
         known_names, id_names = importer.known_player_names()
@@ -3612,6 +3623,7 @@ class Tournaments(commands.Cog):
                 scan.roster_for(division) if divided else scan.roster,
                 bracket,
                 group_stage,
+                swiss_stage,
             )
 
             pool_size = 0
@@ -4955,6 +4967,7 @@ class Tournaments(commands.Cog):
         discord_link="Discord server invite (use - to clear).",
         bracket="Bracket type.",
         group_stage="There was a group stage.",
+        swiss_stage="There was a Swiss stage.",
         link_label="Name of a link to add, e.g. Stream VOD.",
         link_url="Address of the link to add.",
         remove_link="Name of a link to remove.",
@@ -4979,6 +4992,7 @@ class Tournaments(commands.Cog):
         discord_link: str | None = None,
         bracket: str | None = None,
         group_stage: bool | None = None,
+        swiss_stage: bool | None = None,
         link_label: str | None = None,
         link_url: str | None = None,
         remove_link: str | None = None,
@@ -5072,6 +5086,7 @@ class Tournaments(commands.Cog):
             teams=teams,
             bracket_type=bracket,
             group_stage=group_stage,
+            swiss_stage=swiss_stage,
         )
         changes += db.set_details(
             tournament,

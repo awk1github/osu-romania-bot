@@ -476,6 +476,7 @@ def edit_facts(
     teams: int | None = None,
     bracket_type: str | None = None,
     group_stage: bool | None = None,
+    swiss_stage: bool | None = None,
 ) -> list[str]:
     """Change the tournament's own details. Returns what changed."""
 
@@ -503,6 +504,13 @@ def edit_facts(
         params.append(int(group_stage))
         changes.append(
             "group stage " + ("on" if group_stage else "off")
+        )
+
+    if swiss_stage is not None:
+        sets.append("swiss_stage = ?")
+        params.append(int(swiss_stage))
+        changes.append(
+            "Swiss stage " + ("on" if swiss_stage else "off")
         )
 
     if sets:

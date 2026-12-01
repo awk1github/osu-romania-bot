@@ -175,6 +175,7 @@ def ensure_tables() -> None:
                 "teams": "INTEGER",
                 "bracket_type": "TEXT",
                 "group_stage": "INTEGER NOT NULL DEFAULT 0",
+                "swiss_stage": "INTEGER NOT NULL DEFAULT 0",
                 "series": "TEXT",
                 "division": "TEXT",
                 "otr_id": "INTEGER",

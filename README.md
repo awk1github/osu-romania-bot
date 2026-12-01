@@ -222,3 +222,7 @@ Made with ❤️ for the **osu!Romania** community.
 ## Replay rendering (o!rdr)
 
 `/render` takes an .osr file; a 🎬 **Render replay** button appears under `/recent` and `<rs` when osu! still has the online replay (`has_replay`, top 1000 of the map). Needs `ORDR_KEY` in the env. One render per user at a time, 5 minute cooldown (only started after a successful submit).
+
+## Swiss stage
+
+`/tournament import` and `/tournament wiki-edit` have an optional `swiss_stage` flag (like `group_stage`). A sheet tab or heading called Swiss / Swiss Stage / Swiss Round N is also detected automatically and counted as one "Swiss Stage" ranked after the qualifiers and before group stage and playoffs. Format shows as e.g. "Swiss stage + RO16".

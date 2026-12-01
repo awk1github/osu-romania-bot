@@ -162,6 +162,8 @@ CREATE TABLE IF NOT EXISTS tournaments (
     -- utils/tournament_import.py) and whether there was a group stage.
     bracket_type TEXT,
     group_stage INTEGER NOT NULL DEFAULT 0,
+    -- Whether there was a Swiss stage.
+    swiss_stage INTEGER NOT NULL DEFAULT 0,
     -- Imported tournaments with divisions: one tournament per division,
     -- sharing the series name (the name without the division).
     series TEXT,
