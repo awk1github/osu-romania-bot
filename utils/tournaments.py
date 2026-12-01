@@ -982,6 +982,27 @@ class HubItem:
     lineup_count: int
 
 
+def foreign_ids(connection: sqlite3.Connection | None = None) -> set[int]:
+    """
+    osu! ids of linked server members who are not from Romania. Being
+    in the server does not make someone Romanian, so they are never
+    looked for in sheets, ratings or lineups.
+    """
+
+    sql = (
+        "SELECT osu_id FROM osu_accounts"
+        " WHERE country_code IS NOT NULL AND trim(country_code) != ''"
+        " AND upper(country_code) != 'RO'"
+        " AND osu_id NOT IN (SELECT osu_id FROM osu_counties)"
+    )
+
+    if connection is not None:
+        return {row[0] for row in connection.execute(sql)}
+
+    with connect() as conn:
+        return {row[0] for row in conn.execute(sql)}
+
+
 class Scope(NamedTuple):
     """Which tournaments a stats page covers: the guild, or one bracket."""
 

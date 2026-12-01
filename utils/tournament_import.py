@@ -609,8 +609,9 @@ def known_player_ids() -> set[int]:
             SELECT osu_id FROM osu_counties
             """
         ).fetchall()
+        foreign = db.foreign_ids(connection)
 
-    return {row["osu_id"] for row in rows}
+    return {row["osu_id"] for row in rows} - foreign
 
 
 def explain_match(
@@ -729,8 +730,12 @@ def known_player_names() -> tuple[dict[str, int], dict[int, str]]:
 
     by_name: dict[str, int] = {}
     by_id: dict[int, str] = {}
+    foreign = db.foreign_ids()
 
     for row in rows:
+        if row["osu_id"] in foreign:
+            continue
+
         by_name[db.normalize_name(row["osu_username"])] = row["osu_id"]
         by_id.setdefault(row["osu_id"], row["osu_username"])
 

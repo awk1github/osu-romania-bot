@@ -584,7 +584,11 @@ def romanian_player_ids() -> list[int]:
             (HOME_COUNTRY,),
         ).fetchall()
 
-    return sorted(row["osu_id"] for row in rows)
+    foreign = db.foreign_ids()
+
+    return sorted(
+        row["osu_id"] for row in rows if row["osu_id"] not in foreign
+    )
 
 
 def save_catalog(found: dict[int, OtrTournament]) -> None:

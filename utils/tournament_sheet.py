@@ -204,6 +204,28 @@ def division_of_tab(tab: str) -> str | None:
     return f"Division {value.upper()}"
 
 
+def _is_rank_cell(rows: list[Row], r: int, c: int) -> bool:
+    """
+    A number in a table of names: written as a decimal, or standing
+    right under a name (the rank row of a team list).
+    """
+
+    text = _visible(rows[r][c])
+
+    if not text.replace(".", "", 1).replace(",", "").isdigit():
+        return False
+
+    if "." in text:
+        return True
+
+    if r == 0 or c >= len(rows[r - 1]):
+        return False
+
+    above = _visible(rows[r - 1][c])
+
+    return bool(above) and not _is_number(_norm(above))
+
+
 def _starts_team(filled_counts: list[int], r: int) -> bool:
     """
     A name alone on its row whose next filled row (within a few rows)
@@ -787,6 +809,12 @@ def scan_sheet(
                     key = _norm(_visible(cell))
 
                     if not key or _LABEL.match(key):
+                        continue
+
+                    # Ranks and averages sit in the cells under the
+                    # names; a player whose username is a number must
+                    # not be found in them.
+                    if key in known and _is_rank_cell(rows, r, c):
                         continue
 
                     if key in known and _starts_team(filled_counts, r):

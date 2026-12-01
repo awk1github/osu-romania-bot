@@ -559,6 +559,9 @@ def romanian_names() -> dict[int, str]:
     for row in rows:
         names.setdefault(row["osu_id"], row["osu_username"])
 
+    for osu_id in db.foreign_ids():
+        names.pop(osu_id, None)
+
     return names
 
 

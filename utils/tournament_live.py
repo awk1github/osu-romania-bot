@@ -581,8 +581,10 @@ def add_roster(
             )
         }
 
+        foreign = db.foreign_ids(conn)
+
         for osu_id, (username, team) in roster.items():
-            if osu_id in have:
+            if osu_id in have or osu_id in foreign:
                 continue
 
             conn.execute(
@@ -600,6 +602,35 @@ def add_roster(
         conn.commit()
 
     return added
+
+
+def prune_foreign(tournament_id: int) -> list[str]:
+    """Take linked members who are not Romanian out of a lineup (an
+    earlier scan may have added them); returns their names."""
+
+    with db.connect() as conn:
+        foreign = db.foreign_ids(conn)
+
+        if not foreign:
+            return []
+
+        rows = conn.execute(
+            "SELECT osu_id, osu_username FROM tournament_entries"
+            " WHERE tournament_id = ?",
+            (tournament_id,),
+        ).fetchall()
+        gone = [r for r in rows if r["osu_id"] in foreign]
+
+        for r in gone:
+            conn.execute(
+                "DELETE FROM tournament_entries"
+                " WHERE tournament_id = ? AND osu_id = ?",
+                (tournament_id, r["osu_id"]),
+            )
+
+        conn.commit()
+
+    return [r["osu_username"] for r in gone]
 
 
 def _posted(tournament_id: int) -> set[int]:
@@ -1269,6 +1300,7 @@ async def sync_tournament(
 
         # ---- lineup ----
         before = db.get_entries(tid)
+        pruned = prune_foreign(tid)
         added = add_roster(tid, scan.roster)
 
         # Teammates of the Romanian players, so lineups show full teams.
@@ -1289,11 +1321,11 @@ async def sync_tournament(
                 db.save_teammates(tid, wanted)
                 teammates_changed = True
 
-        if added or teammates_changed:
+        if added or pruned or teammates_changed:
             fresh = db.get_tournament(tid, row["guild_id"]) or row
             await refresh_posts(guild, fresh)
 
-        if added:
+        if added or pruned:
             saved = db.get_entries(tid)
             count, _, _ = db.lineup_display(saved, fresh["team_size"])
             change = social.lineup_change_embed(
