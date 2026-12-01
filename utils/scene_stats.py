@@ -263,6 +263,7 @@ class TeamLine:
     strength: int | None = None
     rated: int = 0  # members that have a rating
     members: list[str] = field(default_factory=list)
+    extra: list[str] = field(default_factory=list)  # teammates, no flag
 
     @property
     def played(self) -> int:
@@ -299,6 +300,15 @@ def team_lines(tournament_id: int) -> tuple[list[TeamLine], int]:
 
         if rating:
             ratings_of.setdefault(name, []).append(rating.rating)
+
+    # Teammates the sheet lists next to the Romanian players: shown
+    # after them, without a flag and without a rating.
+    for name, others in db.get_teammates(tournament_id).items():
+        if name in teams:
+            shown = {db.normalize_name(m) for m in teams[name].members}
+            teams[name].extra = [
+                o for o in others if db.normalize_name(o) not in shown
+            ]
 
     for name, values in ratings_of.items():
         teams[name].strength = round(sum(values) / len(values))
@@ -376,7 +386,9 @@ def team_embed(row, lines: list[TeamLine], counted: int) -> discord.Embed | None
             line = f"`{i}.` **{l.name}** {l.strength}"
 
             if not solo:
-                line += f" · {', '.join(l.members)}"
+                line += " · " + ", ".join(
+                    [f"🇷🇴 {m}" for m in l.members] + l.extra
+                )
 
                 unrated = len(l.members) - l.rated
 

@@ -433,7 +433,7 @@ ANNOUNCE_LATE = timedelta(minutes=45)     # ... or up to this late
 DISCOVER_FROM = timedelta(minutes=10)     # start looking for the lobby
 LOBBY_WINDOW = timedelta(hours=4)         # lobby must start near the slot
 EXPIRE_AFTER = timedelta(hours=6)         # give up on a match
-HUB_LINES = 4
+HUB_LINES = 8
 
 
 def _iso(moment: datetime) -> str:
@@ -884,61 +884,27 @@ def _fit(lines: list[str], limit: int = 1000) -> str:
     return "\n".join(out)
 
 
-def next_matches_card(
+def schedule_text(
     guild_id: int,
     now: datetime | None = None,
     bracket: str | None = None,
-) -> tuple[str, str, bool] | None:
-    """A block for the hub: the next few matches and their tournaments."""
+    limit: int = HUB_LINES,
+) -> str | None:
+    """The hub's permanent schedule block: the next matches with their
+    tournaments, Romanian ones marked. None when nothing is scheduled."""
 
-    rows = next_matches(guild_id, now, HUB_LINES, bracket)
+    rows = next_matches(guild_id, now, limit, bracket)
 
     if not rows:
         return None
 
-    return (
-        "🗓️ Next matches",
-        _fit([_line(row) for row in rows], 900),
-        False,
-    )
+    text = _fit([_line(row) for row in rows], 980)
+    hidden = len(next_matches(guild_id, now, 500, bracket)) - len(rows)
 
+    if hidden > 0 and not text.endswith("…"):
+        text += f"\n*…and {hidden} more.*"
 
-def upcoming_embed(
-    guild_id: int,
-    now: datetime | None = None,
-    bracket: str | None = None,
-) -> discord.Embed:
-    """The hub's Schedule page: upcoming matches of the tournaments
-    the hub covers."""
-
-    rows = next_matches(guild_id, now, 40, bracket)
-    embed = discord.Embed(
-        title="🗓️ Upcoming matches",
-        color=discord.Color.blue(),
-    )
-
-    if not rows:
-        embed.description = (
-            "No upcoming matches are known right now. Matches show up "
-            "here when a running tournament's sheet has a schedule."
-        )
-        return embed
-
-    days: dict[str, list[str]] = {}
-
-    for row in rows:
-        moment = datetime.fromisoformat(row["when_utc"])
-        days.setdefault(moment.strftime("%a %d %b"), []).append(_line(row))
-
-    for day, lines in list(days.items())[:6]:
-        embed.add_field(name=day, value=_fit(lines), inline=False)
-
-    embed.set_footer(
-        text=f"{HOME_FLAG} = Romanian player or team. Times follow your "
-        "own time zone."
-    )
-
-    return embed
+    return text + f"\n{HOME_FLAG} = Romanian player or team"
 
 
 def announce_embed(row, twitch: str | None) -> discord.Embed:
@@ -1304,9 +1270,29 @@ async def sync_tournament(
         before = db.get_entries(tid)
         added = add_roster(tid, scan.roster)
 
-        if added:
+        # Teammates of the Romanian players, so lineups show full teams.
+        teammates_changed = False
+        if row["team_size"] != 1 and scan.teammates:
+            known = {
+                e["team_name"]
+                for e in db.get_entries(tid)
+                if e["team_name"]
+            }
+            wanted = {
+                team: scan.teammates[sheet._norm(team)]
+                for team in known
+                if sheet._norm(team) in scan.teammates
+            }
+
+            if wanted != db.get_teammates(tid):
+                db.save_teammates(tid, wanted)
+                teammates_changed = True
+
+        if added or teammates_changed:
             fresh = db.get_tournament(tid, row["guild_id"]) or row
             await refresh_posts(guild, fresh)
+
+        if added:
             saved = db.get_entries(tid)
             count, _, _ = db.lineup_display(saved, fresh["team_size"])
             change = social.lineup_change_embed(

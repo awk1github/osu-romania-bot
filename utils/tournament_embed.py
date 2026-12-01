@@ -8,6 +8,7 @@ import discord
 from utils.tournaments import (
     HubItem,
     format_rank_range,
+    get_teammates,
     lineup_display,
 )
 
@@ -171,6 +172,7 @@ def build_tournament_embed(
         count, chunks, hidden = lineup_display(
             entries or [],
             row["team_size"],
+            get_teammates(row["id"]) if row["team_size"] != 1 else None,
         )
 
         noun = "players" if row["team_size"] == 1 else "teams"

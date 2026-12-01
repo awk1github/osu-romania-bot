@@ -231,7 +231,7 @@ Made with ❤️ for the **osu!Romania** community.
 
 Tournaments with a Google Sheet link (open or ongoing; needs `GOOGLE_API_KEY`) are re-read by the bot every ~5 minutes while running (~30 when only taking registrations): new Romanian players in the team list join the lineup (posts re-rendered, followers told), the Mappool tab is stored, the schedule tabs are parsed and every finished lobby the sheet links is stored.
 
-- **Hub**: a *Next matches* block on the board and a **Schedule** page list the upcoming matches of all running tournaments, with the tournament and 🇷🇴 for Romanian players/teams.
+- **Hub**: a permanent *Next matches* block on every hub page lists the upcoming matches of all running tournaments, with the tournament and 🇷🇴 for Romanian players/teams.
 - **Match feed**: `/tournament feed <channel>` (admins). About 20 minutes before a Romanian match its card is posted (with the stream if the sheet names exactly one Twitch channel or the row has one). Once the lobby exists (from the sheet's mp link, or found by team names among the latest osu! lobbies) the same message is edited after every map ("🔴 LIVE", picks named from the sheet mappool), and turns into the final result. If the lobby is only linked after the match, the result card is posted/edited then. osu! only reports a map when it ends, so "live" means map by map.
 - Lobbies that exist when a tournament is first synced are saved quietly and not announced.
 - Schedule times are read as UTC unless the cell names a zone; Discord shows them in each reader's own time zone.

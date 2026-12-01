@@ -181,6 +181,7 @@ def header(
     submit_channel_id: int | None,
     now: datetime | None = None,
     fact: str | None = None,
+    schedule: str | None = None,
 ) -> discord.Embed:
     now = now or datetime.now(timezone.utc)
     open_now = [
@@ -233,6 +234,12 @@ def header(
         title=f"🏆 {label} Tournament Hub",
         description="\n\n".join(sections)[:4000],
         color=discord.Color.gold(),
+    )
+    # Always on the board: the next matches of the tournaments listed.
+    embed.add_field(
+        name="🗓️ Next matches",
+        value=schedule or "No matches are scheduled yet.",
+        inline=False,
     )
     embed.set_footer(text="osu!Romania • updates automatically")
     embed.timestamp = now
@@ -302,6 +309,7 @@ def build_hub(
     now: datetime | None = None,
     fact: str | None = None,
     cards: list[tuple[str, str, bool]] | None = None,
+    schedule: str | None = None,
 ) -> list[discord.Embed]:
     """
     The hub message: one embed with the overview and the list of
@@ -309,7 +317,9 @@ def build_hub(
     the message would be too long.
     """
 
-    embeds = [header(label, items, submit_channel_id, now, fact)]
+    embeds = [
+        header(label, items, submit_channel_id, now, fact, schedule)
+    ]
     stats = stats_embed(cards, results)
 
     if stats is not None and (

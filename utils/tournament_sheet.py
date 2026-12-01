@@ -90,6 +90,15 @@ TEAM_TWO = {
 # Heading of the column that holds team names on a team list, when each
 # team sits on one row with its players ('Echipa | Average | Captain...').
 TEAM_COLUMN = {"echipa", "echipe", "team name", "team", "teams"}
+# How close (rows, plus columns at COLUMN_COST each) a name must be to a
+# team heading to count as one of its players, and texts that are
+# labels rather than names.
+TEAMMATE_MAX_COST = 12
+_NOT_A_NAME = re.compile(
+    r"^(?:seed|rank|avg|average|total|discord|time\s*zone|tz|captain|"
+    r"players?|subs?|substitutes?|team|echipa|staff|referee|streamer|"
+    r"status|notes?|region|country|pp)\b"
+)
 _TOTAL_TEAMS = re.compile(r"^total\s+(?:teams|echipe)$")
 
 # 'Div 2', 'Division II', 'D3' at the start of a tab name.
@@ -313,6 +322,10 @@ class SheetScan:
     # Players listed under a Romanian team heading whom the bot does
     # not know yet: normalised name -> name as written.
     romanian_extra: dict[str, str] = field(default_factory=dict)
+    # Other players listed with a team (normalised team -> names as
+    # written), so a lineup can show a Romanian player with the whole
+    # team. Not known to be Romanian; they carry no flag.
+    teammates: dict[str, list[str]] = field(default_factory=dict)
     # 'Total Teams: 17' on a team list, when the sheet says it.
     total_teams: int | None = None
     # The raw tabs, kept for the schedule scan.
@@ -670,7 +683,7 @@ def scan_sheet(
                     ):
                         others.append((r, c, _visible(cell)))
 
-            def nearest(r: int, c: int) -> str | None:
+            def nearest_cost(r: int, c: int) -> tuple[int, str] | None:
                 best = None
 
                 for tr, tc, team in teams:
@@ -679,20 +692,42 @@ def scan_sheet(
 
                     # Team and players on one row: that team.
                     if tr == r and (tr, tc) in column_heads:
-                        return team
+                        return 0, team
 
                     cost = (r - tr) + COLUMN_COST * abs(c - tc)
 
                     if best is None or cost < best[0]:
                         best = (cost, team)
 
-                return best[1] if best else None
+                return best
+
+            def nearest(r: int, c: int) -> str | None:
+                found = nearest_cost(r, c)
+
+                return found[1] if found else None
+
+            heads = {_norm(team) for _, _, team in teams}
 
             for r, c, text in others:
                 team = nearest(r, c)
 
                 if team and _norm(team) in ROMANIA_HEADINGS:
                     scan.romanian_extra.setdefault(_norm(text), text)
+
+                key = _norm(text)
+                found = nearest_cost(r, c)
+
+                if (
+                    found
+                    and found[0] <= TEAMMATE_MAX_COST
+                    and key not in heads
+                    and key not in scan.team_names
+                    and not _NOT_A_NAME.match(key)
+                ):
+                    names_of = scan.teammates.setdefault(_norm(found[1]), [])
+
+                    if text not in names_of:
+                        names_of.append(text)
 
             division = division_of_tab(tab)
             divided = scan.rosters.setdefault(division, {})

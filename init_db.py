@@ -218,6 +218,17 @@ CREATE TABLE IF NOT EXISTS tournament_entries (
     UNIQUE (tournament_id, osu_id)
 );
 
+-- Players the sheet lists in the same team as a Romanian player, so a
+-- lineup can show the whole team. Not known to be Romanian (no flag).
+CREATE TABLE IF NOT EXISTS tournament_teammates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tournament_id INTEGER NOT NULL
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    team_name TEXT NOT NULL,
+    name TEXT NOT NULL,
+    UNIQUE (tournament_id, team_name, name)
+);
+
 CREATE TABLE IF NOT EXISTS tournament_matches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     tournament_id INTEGER NOT NULL

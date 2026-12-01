@@ -2427,14 +2427,8 @@ class Tournaments(commands.Cog):
             hub.recent_results(guild_id, bracket),
             review["review_channel_id"] if review else None,
             fact=scene_stats.fun_fact(summary),
-            cards=[
-                *(
-                    [card]
-                    if (card := tlive.next_matches_card(guild_id, None, bracket))
-                    else []
-                ),
-                *scene_stats.hub_cards(guild_id, summary),
-            ],
+            cards=scene_stats.hub_cards(guild_id, summary),
+            schedule=tlive.schedule_text(guild_id, None, bracket),
         )
 
         return items, embeds

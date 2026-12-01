@@ -143,9 +143,8 @@ PAGES: dict[str, tuple[str, str, str, list[tuple[str, str]]]] = {
         [
             ("Pages", (
                 "**Overview** — scene totals, active tournaments, fun fact, "
-                "next matches\n"
-                "**Schedule** — upcoming matches of every running "
-                "tournament\n"
+                "a permanent **Next matches** block (upcoming matches of "
+                "every running tournament, 🇷🇴 on Romanian players)\n"
                 "**Teams** — rosters and standings of ongoing/upcoming "
                 "tournaments\n"
                 "**Players** — players of the moment and top performers\n"

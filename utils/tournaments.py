@@ -1197,6 +1197,82 @@ def lineup_to_text(
     )
 
 
+ROMANIAN_FLAG = "🇷🇴"
+
+
+def get_teammates(tournament_id: int) -> dict[str, list[str]]:
+    """Team name -> the other players the sheet lists in that team."""
+
+    with connect() as connection:
+        rows = connection.execute(
+            "SELECT team_name, name FROM tournament_teammates"
+            " WHERE tournament_id = ? ORDER BY id",
+            (tournament_id,),
+        ).fetchall()
+
+    teammates: dict[str, list[str]] = {}
+
+    for row in rows:
+        teammates.setdefault(row["team_name"], []).append(row["name"])
+
+    return teammates
+
+
+def save_teammates(
+    tournament_id: int,
+    teammates: dict[str, list[str]],
+) -> None:
+    """Replace the stored teammates (team name -> names)."""
+
+    with connect() as connection:
+        connection.execute(
+            "DELETE FROM tournament_teammates WHERE tournament_id = ?",
+            (tournament_id,),
+        )
+        connection.executemany(
+            "INSERT OR IGNORE INTO tournament_teammates"
+            " (tournament_id, team_name, name) VALUES (?, ?, ?)",
+            [
+                (tournament_id, team, name)
+                for team, names in teammates.items()
+                for name in names
+            ],
+        )
+        connection.commit()
+
+
+def team_members(
+    entries: list[Any],
+    teammates: dict[str, list[str]] | None = None,
+) -> list[tuple[str, list[str]]]:
+    """
+    Teams with every member: the Romanian players of the lineup first,
+    each marked with a flag, then the rest of the team as the sheet
+    lists them. Keeps the order teams first appear.
+    """
+
+    teammates = teammates or {}
+    teams: dict[str, list[str]] = {}
+    seen: dict[str, set[str]] = {}
+
+    for entry in entries:
+        team = entry["team_name"] or "No team"
+        teams.setdefault(team, []).append(
+            f"{ROMANIAN_FLAG} {entry['osu_username']}"
+        )
+        seen.setdefault(team, set()).add(
+            normalize_name(entry["osu_username"])
+        )
+
+    for team, members in teams.items():
+        for name in teammates.get(team, []):
+            if normalize_name(name) not in seen[team]:
+                members.append(name)
+                seen[team].add(normalize_name(name))
+
+    return list(teams.items())
+
+
 def _group_teams(
     entries: list[Any],
 ) -> list[tuple[str, list[str]]]:
@@ -1384,6 +1460,7 @@ def replace_lineup(
 def lineup_display(
     entries: Iterable[Any],
     team_size: int,
+    teammates: dict[str, list[str]] | None = None,
 ) -> tuple[int, list[str], int]:
     """
     Prepare a lineup for an embed.
@@ -1397,11 +1474,13 @@ def lineup_display(
     entries = list(entries)
 
     if team_size == 1:
-        lines = [entry["osu_username"] for entry in entries]
+        lines = [
+            f"{ROMANIAN_FLAG} {entry['osu_username']}" for entry in entries
+        ]
     else:
         lines = [
             f"**{team}** — {', '.join(names)}"
-            for team, names in _group_teams(entries)
+            for team, names in team_members(entries, teammates)
         ]
 
     chunks: list[str] = []
