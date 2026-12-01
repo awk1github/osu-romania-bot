@@ -2354,6 +2354,84 @@ def can_review(
     )
 
 
+class ReviewFinishedModal(discord.ui.Modal, title="Review before import"):
+    """Check and fix a finished tournament's details, then import it."""
+
+    name = discord.ui.TextInput(label="Tournament name", max_length=100)
+    sheet = discord.ui.TextInput(label="Google Sheet link", max_length=300)
+    forum = discord.ui.TextInput(
+        label="Forum link", required=False, max_length=300
+    )
+
+    def __init__(self, submission_id: int, row) -> None:
+        super().__init__()
+        self.submission_id = submission_id
+        self.name.default = row["name"]
+        self.sheet.default = row["sheet_url"]
+        self.forum.default = row["forum_url"]
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        guild, member = interaction.guild, interaction.user
+        row = submit.get_submission(self.submission_id)
+        cog = interaction.client.get_cog("Tournaments")
+
+        if (
+            guild is None
+            or not isinstance(member, discord.Member)
+            or row is None
+            or row["guild_id"] != guild.id
+            or row["state"] != "pending"
+            or not member.guild_permissions.administrator
+        ):
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Not Possible",
+                    "This suggestion was already decided, or you "
+                    "cannot decide it.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        name = self.name.value.strip() or row["name"]
+        sheet_url = self.sheet.value.strip() or row["sheet_url"]
+        forum_url = self.forum.value.strip() or row["forum_url"]
+
+        ok = await cog.import_and_report(
+            interaction, guild, member, sheet_url, name
+        )
+
+        if not ok:
+            return
+
+        found = wiki_data.search(guild.id, name, 5)
+        match = next(
+            (
+                item
+                for item in found
+                if db.normalize_name(item["name"]) == db.normalize_name(name)
+            ),
+            None,
+        )
+
+        if match is not None and forum_url:
+            with db.connect() as connection:
+                connection.execute(
+                    "UPDATE tournaments SET forum_url = ? "
+                    "WHERE id = ? AND forum_url IS NULL",
+                    (forum_url, match["id"]),
+                )
+                connection.commit()
+
+        await cog.finish_submission(
+            guild,
+            row["id"],
+            "approved",
+            member,
+            tournament_id=match["id"] if match else None,
+        )
+
+
 class ApproveSubmission(
     discord.ui.DynamicItem[discord.ui.Button],
     template=r"tournament:sub:approve:(?P<id>[0-9]+)",
@@ -2427,39 +2505,9 @@ class ApproveSubmission(
                 )
                 return
 
-            ok = await cog.import_and_report(
-                interaction, guild, member, row["sheet_url"], row["name"]
+            await interaction.response.send_modal(
+                ReviewFinishedModal(self.submission_id, row)
             )
-
-            if ok:
-                found = wiki_data.search(guild.id, row["name"], 5)
-                match = next(
-                    (
-                        item
-                        for item in found
-                        if db.normalize_name(item["name"])
-                        == db.normalize_name(row["name"])
-                    ),
-                    None,
-                )
-
-                if match is not None:
-                    with db.connect() as connection:
-                        connection.execute(
-                            "UPDATE tournaments SET forum_url = ? "
-                            "WHERE id = ? AND forum_url IS NULL",
-                            (row["forum_url"], match["id"]),
-                        )
-                        connection.commit()
-
-                await cog.finish_submission(
-                    guild,
-                    row["id"],
-                    "approved",
-                    member,
-                    tournament_id=match["id"] if match else None,
-                )
-
             return
 
         # Open or running: the reviewer checks what the bot guessed in
