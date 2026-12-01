@@ -38,7 +38,7 @@ Cell = list[str | None]
 Row = list[Cell]
 
 TEAM_TAB = re.compile(
-    r"team|player|roster|regist|squad|participant|lineup",
+    r"team|echip|player|roster|regist|squad|participant|lineup",
     re.IGNORECASE,
 )
 
@@ -78,8 +78,19 @@ _NOT_A_TEAM_TEXT = re.compile(
 )
 
 # Header cells of a match table: team 1 | score | team 2 | mp link.
-TEAM_ONE = {"team 1", "team a", "team1", "player 1", "player a"}
-TEAM_TWO = {"team 2", "team b", "team2", "player 2", "player b"}
+TEAM_ONE = {
+    "team 1", "team a", "team1", "player 1", "player a",
+    "team red", "red team", "red", "red player",
+}
+TEAM_TWO = {
+    "team 2", "team b", "team2", "player 2", "player b",
+    "team blue", "blue team", "blue", "blue player",
+}
+
+# Heading of the column that holds team names on a team list, when each
+# team sits on one row with its players ('Echipa | Average | Captain...').
+TEAM_COLUMN = {"echipa", "echipe", "team name", "team", "teams"}
+_TOTAL_TEAMS = re.compile(r"^total\s+(?:teams|echipe)$")
 
 # 'Div 2', 'Division II', 'D3' at the start of a tab name.
 _DIVISION = re.compile(
@@ -192,6 +203,7 @@ class SheetLink:
     score2: int | None = None
 
 
+POOL_ID_HEADERS = {"map id", "beatmap id", "mapid", "map_id", "bid"}
 POOL_TAB = re.compile(r"map\s*-?\s*pool|\bpool\b", re.IGNORECASE)
 _BEATMAP_URL = re.compile(
     r"osu\.ppy\.sh/(?:beatmapsets/\d+#(?P<mode>[a-z]+)/|beatmaps/|b/)"
@@ -232,9 +244,22 @@ def scan_pools(tabs: Iterable[tuple[str, list[Row]]]) -> list[PoolMap]:
         named = normalize_stage(tab)
         stage = named[0] if named else ""
 
+        id_col: int | None = None
+
         for row in rows:
             slot = None
             ids: list[int] = []
+
+            # A 'map id' column holds bare numbers instead of links.
+            for c, cell in enumerate(row):
+                if _norm(_visible(cell)) in POOL_ID_HEADERS:
+                    id_col = c
+
+            if id_col is not None and id_col < len(row):
+                number = _visible(row[id_col]).strip()
+
+                if re.fullmatch(r"\d{4,9}(?:\.0)?", number):
+                    ids.append(int(float(number)))
 
             for cell in row:
                 text = _visible(cell)
@@ -288,6 +313,8 @@ class SheetScan:
     # Players listed under a Romanian team heading whom the bot does
     # not know yet: normalised name -> name as written.
     romanian_extra: dict[str, str] = field(default_factory=dict)
+    # 'Total Teams: 17' on a team list, when the sheet says it.
+    total_teams: int | None = None
     # The raw tabs, kept for the schedule scan.
     tabs: list = field(default_factory=list, repr=False)
 
@@ -567,6 +594,45 @@ def scan_sheet(
             others: list[tuple[int, int, str]] = []
 
             filled_counts = [_filled(row) for row in rows]
+            team_col: int | None = None
+            column_heads: set[tuple[int, int]] = set()
+
+            for r, row in enumerate(rows):
+                texts = [_norm(_visible(cell)) for cell in row]
+
+                for c, key in enumerate(texts):
+                    if _TOTAL_TEAMS.match(key):
+                        for value in texts[c + 1 : c + 4]:
+                            if value.isdigit():
+                                scan.total_teams = int(value)
+                                break
+
+                if (
+                    team_col is None
+                    and sum(1 for key in texts if key) >= 3
+                    and any(key in TEAM_COLUMN for key in texts)
+                ):
+                    team_col = next(
+                        c for c, key in enumerate(texts)
+                        if key in TEAM_COLUMN
+                    )
+                    header_row = r
+
+                    for rr in range(header_row + 1, len(rows)):
+                        if team_col >= len(rows[rr]):
+                            continue
+
+                        value = _visible(rows[rr][team_col])
+                        name = _norm(value)
+
+                        if (
+                            value
+                            and name not in known
+                            and _looks_like_team(name)
+                            and not name.startswith("@")
+                        ):
+                            teams.append((rr, team_col, value))
+                            column_heads.add((rr, team_col))
 
             for r, row in enumerate(rows):
                 # A team heading sits (almost) alone on its row. A row
@@ -610,6 +676,10 @@ def scan_sheet(
                 for tr, tc, team in teams:
                     if tr > r or r - tr > MAX_ROSTER_DISTANCE:
                         continue
+
+                    # Team and players on one row: that team.
+                    if tr == r and (tr, tc) in column_heads:
+                        return team
 
                     cost = (r - tr) + COLUMN_COST * abs(c - tc)
 

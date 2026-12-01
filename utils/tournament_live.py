@@ -221,7 +221,7 @@ _TWO = {
     "team 2", "team b", "team2", "player 2", "player b", "team blue",
     "blue team", "blue", "blue player", "blue side", "team 2 name",
 }
-_MATCH_ID = re.compile(r"^\d{1,4}[a-z]?$", re.IGNORECASE)
+_MATCH_ID = re.compile(r"^[a-z]{0,2}\d{1,4}[a-z]?$", re.IGNORECASE)
 _SKIP_TAB = re.compile(r"qual|pool|team|player|regist|cover|main", re.I)
 
 
@@ -309,6 +309,10 @@ def scan_schedule(
             team2 = _team_at(row, header[1])
 
             if not team1 or not team2:
+                continue
+
+            # A team against itself is a placeholder formula.
+            if sheet._norm(team1) == sheet._norm(team2):
                 continue
 
             # Rows of column letters (A, B...) are not matches.

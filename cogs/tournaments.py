@@ -3758,7 +3758,9 @@ class Tournaments(commands.Cog):
                 tournament_id,
                 groups[division],
                 stage_counts,
-                None,
+                # 'Total Teams' on the team list, when the sheet says so
+                # (a Swiss stage has more teams than the bracket).
+                None if divided else scan.total_teams,
                 scan.roster_for(division) if divided else scan.roster,
                 bracket,
                 group_stage,
