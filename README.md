@@ -215,3 +215,6 @@ This project is licensed under the MIT License.
 Made with ❤️ for the **osu!Romania** community.
 
 </div>
+## /help
+
+`/help` opens a category menu (account, leaderboards, beatmaps, tournaments, stats hub, staff, automatic features, moderation, server settings) listing every command with its permission. The text lives in `PAGES` in `cogs/help.py`; update it when adding commands.

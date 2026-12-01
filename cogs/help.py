@@ -1,6 +1,294 @@
+from __future__ import annotations
+
 import discord
 from discord import app_commands
 from discord.ext import commands
+
+COLOR = discord.Color.blurple()
+EMBED_LIMIT = 4000
+
+# Each page: key -> (emoji, label, summary, [(field title, text), ...])
+# Keep this in sync when commands are added or removed.
+PAGES: dict[str, tuple[str, str, str, list[tuple[str, str]]]] = {
+    "start": (
+        "📖", "Start here",
+        "The osu!Romania bot connects the server to osu!: profiles, scores, "
+        "leaderboards, rank roles, and a full tournament system with stats. "
+        "Pick a category below to see every command.",
+        [
+            ("Getting started", (
+                "1. `/link` your osu! account (it is verified, no one can "
+                "link someone else's).\n"
+                "2. Try `/profile`, `/recent` and `/leaderboard`.\n"
+                "3. Look at `/tournament-wiki` and `/tournament-skill` for "
+                "the competitive scene."
+            )),
+            ("Categories", (
+                "👤 Account & profiles\n"
+                "🏆 Leaderboards & counties\n"
+                "🗺️ Beatmaps & chat shortcuts\n"
+                "🏟️ Tournaments (everyone)\n"
+                "📊 Tournament stats hub\n"
+                "🛠️ Tournament staff & admins\n"
+                "🔔 Automatic features\n"
+                "🛡️ Moderation\n"
+                "⚙️ Server settings"
+            )),
+        ],
+    ),
+    "account": (
+        "👤", "Account & profiles",
+        "Link your account once and the bot knows who you are everywhere.",
+        [
+            ("Account", (
+                "`/link` — Verify and link your osu! account\n"
+                "`/unlink` — Remove the link\n"
+                "`/refresh-rank` — Re-check your global rank and update your "
+                "rank role"
+            )),
+            ("Profiles", (
+                "`/profile` — Your linked profile\n"
+                "`/profile username:<player>` — Any osu! player\n"
+                "`/profile member:<member>` — A linked Discord member\n"
+                "`/osu <username>` — Quick osu! player lookup"
+            )),
+            ("Scores", (
+                "`/recent [username]` — Most recent play (yours if empty)\n"
+                "`/top [username]` — Best plays (yours if empty)"
+            )),
+        ],
+    ),
+    "boards": (
+        "🏆", "Leaderboards & counties",
+        "Rankings of Romanian players on the server and per county.",
+        [
+            ("Commands", (
+                "`/leaderboard [page]` — osu!Romania server leaderboard of "
+                "linked players\n"
+                "`/county leaderboard <county> [page]` — Leaderboard of one "
+                "Romanian county\n"
+                "`/county sync` — Update all county leaderboards "
+                "(**Administrator**)"
+            )),
+            ("Rank roles", (
+                "Linked members automatically get a role matching their "
+                "global rank (1–999, 1k–9.9k, 10k–99k, 100k–999k, 1M+), kept "
+                "up to date by the bot. Use `/refresh-rank` to update yours "
+                "right away. Admins set the roles with `/server rankroles`."
+            )),
+        ],
+    ),
+    "maps": (
+        "🗺️", "Beatmaps & chat shortcuts",
+        "Things that work just by typing in chat.",
+        [
+            ("Beatmap links", (
+                "Post an `osu.ppy.sh/beatmaps/…` or `/beatmapsets/…#mode/…` "
+                "link and the bot replies with the map's info and the server "
+                "leaderboard for it."
+            )),
+            ("Chat commands", (
+                "`<rs [username]` — Recent play, same as `/recent`\n"
+                "`<c [username]` — Compare: reply to a message with a beatmap "
+                "link to see that player's score on the map"
+            )),
+        ],
+    ),
+    "tournaments": (
+        "🏟️", "Tournaments (everyone)",
+        "Find tournaments, follow them, look up players and past results.",
+        [
+            ("Browse & follow", (
+                "Tournament announcements are posted per rank bracket with "
+                "buttons to **follow** (DMs for stream, results, news). "
+                "Looking-for-team posts have *Looking for team* / *Found a "
+                "team* buttons.\n"
+                "`/tournament following` — Tournaments you follow\n"
+                "`/tournament pings` — Opt in or out of a bracket's ping role"
+            )),
+            ("Players & history", (
+                "`/tournament history [player]` — Tournaments a player has "
+                "played in\n"
+                "`/tournament-profile [player]` — Tournament record and "
+                "history\n"
+                "`/tournament-skill [player]` — Skill rating, tier and rank"
+            )),
+            ("Wiki & rankings", (
+                "`/tournament-wiki [tournament]` — Details, winners and "
+                "Romanian players (list if empty)\n"
+                "`/tournament-leaderboard` — Romanian players by skill rating\n"
+                "`/tournament-pool [tournament]` — A mappool with map stats; "
+                "empty shows stats across all pools"
+            )),
+            ("Suggest a tournament", (
+                "`/tournament submit <forum_link>` — Suggest a tournament "
+                "from its osu! forum post (add the Google Sheet for finished "
+                "ones). Staff review it in a queue before it goes public."
+            )),
+        ],
+    ),
+    "hub": (
+        "📊", "Tournament stats hub",
+        "The #tournament-hub board is kept up to date by the bot and has "
+        "a menu and buttons for every page.",
+        [
+            ("Pages", (
+                "**Overview** — scene totals, active tournaments, fun fact\n"
+                "**Teams** — rosters and standings of ongoing/upcoming "
+                "tournaments\n"
+                "**Players** — players of the moment and top performers\n"
+                "**Records** — biggest scores, upsets, match records "
+                "(Romanian players only)\n"
+                "**Rankings** — movers and newcomers\n"
+                "**Performances** — best scores (map, tournament, match "
+                "link) and best matches by match cost\n"
+                "**Pools** — mappool stats per stage and global\n"
+                "**Versus** — head to head between two players with a "
+                "full text report\n"
+                "**My stats** — your own numbers (needs `/link`)"
+            )),
+            ("How stats are calculated", (
+                "• Only **valid scores** count: NoFail on, at most 1,300,000 "
+                "points (and ScoreV2 once the data uses it); warmups outside "
+                "a stored pool are ignored.\n"
+                "• **Skill rating**: 1000 + 200·z from a fit of every score "
+                "against map difficulty and player skill. Under 30 scores = "
+                "unranked `*`, leaderboard needs 5+.\n"
+                "• **Tiers**: Bronze 1 → Grandmaster, set by percentile among "
+                "established Romanian players.\n"
+                "• **Match cost**: 2/(n+2) · Σ (score / map average)."
+            )),
+        ],
+    ),
+    "staff": (
+        "🛠️", "Tournament staff & admins",
+        "Staff of a bracket and administrators. Some need **Administrator**.",
+        [
+            ("Managing tournaments (staff of the bracket / admins)", (
+                "`/tournament create` — Post an announcement\n"
+                "`/tournament lineup` — Add or edit the lineup\n"
+                "`/tournament edit` — Edit details and update posts\n"
+                "`/tournament status` — Open / ongoing / finished\n"
+                "`/tournament cancel` — Cancel and mark posts\n"
+                "`/tournament notify` — DM followers (stream, results, news)\n"
+                "`/tournament refresh` — Re-render posts (adds missing buttons)"
+            )),
+            ("Data & wiki (**Administrator**)", (
+                "`/tournament import` — Import a past tournament from its "
+                "Google Sheet (also reads its Mappool tab)\n"
+                "`/tournament otr-preview` — Tournaments o!TR has for "
+                "Romanians\n"
+                "`/tournament otr-sync` — Import them\n"
+                "`/tournament inspect <match>` — How the bot reads a match\n"
+                "`/tournament wiki-edit` — Edit a wiki page (name, host, "
+                "winner, links…)\n"
+                "`/tournament-pool <tournament> label:` — Name a pool, "
+                "e.g. Week 12"
+            )),
+            ("Setup (**Administrator**)", (
+                "`/tournament setup` — Channels and roles of a rank bracket "
+                "(posts, staff, ping, LFT, hub)\n"
+                "`/tournament config` — Show every bracket's setup\n"
+                "`/tournament review-setup` — Queue channel for suggested "
+                "tournaments"
+            )),
+        ],
+    ),
+    "auto": (
+        "🔔", "Automatic features",
+        "Things the bot does on its own.",
+        [
+            ("Running in the background", (
+                "• **Rank roles** are refreshed for linked members.\n"
+                "• **Achievements** (every 15 min): new top plays, pp and "
+                "rank milestones are announced in the achievement channel.\n"
+                "• **Tournament hub** refreshes itself; reminders and "
+                "deadlines are tracked and followers notified.\n"
+                "• **Welcome / leave messages** and **autorole** for new "
+                "members.\n"
+                "• **Beatmap link embeds** and `<rs` / `<c` shortcuts."
+            )),
+        ],
+    ),
+    "mod": (
+        "🛡️", "Moderation",
+        "Each command needs the matching Discord permission.",
+        [
+            ("Actions", (
+                "`/mod purge <amount>` — Delete messages "
+                "(*Manage Messages*)\n"
+                "`/mod timeout <member> <minutes> [reason]` — "
+                "(*Moderate Members*)\n"
+                "`/mod untimeout <member>` — (*Moderate Members*)\n"
+                "`/mod kick <member> [reason]` — (*Kick Members*)\n"
+                "`/mod ban <member> [reason]` — (*Ban Members*)\n"
+                "`/mod unban <user_id>` — (*Ban Members*)"
+            )),
+            ("Warnings (*Moderate Members*)", (
+                "`/warn add <member> <reason>`\n"
+                "`/warn list <member>`\n"
+                "`/warn remove <warning_id>`\n"
+                "`/warn clear <member>`"
+            )),
+        ],
+    ),
+    "server": (
+        "⚙️", "Server settings",
+        "All `/server` commands need **Administrator**. Leave the option "
+        "empty to switch a feature off.",
+        [
+            ("Messages & roles", (
+                "`/server welcome [channel]` — Welcome messages\n"
+                "`/server leave [channel]` — Leave messages\n"
+                "`/server autorole [role]` — Role given to new members\n"
+                "`/server achievements [channel]` — Achievement "
+                "announcements"
+            )),
+            ("Rank roles", (
+                "`/server rankroles` — Set the roles for each global-rank "
+                "range\n"
+                "`/server rankroles-disable` — Turn it off\n"
+                "`/server rankroles-refresh` — Refresh every linked member"
+            )),
+        ],
+    ),
+}
+
+
+def build_embed(key: str) -> discord.Embed:
+    emoji, label, summary, fields = PAGES[key]
+    embed = discord.Embed(
+        title=f"{emoji} {label}", description=summary, color=COLOR
+    )
+    for name, text in fields:
+        embed.add_field(name=name, value=text[:1024], inline=False)
+    embed.set_footer(text="Use the menu below to switch category.")
+    return embed
+
+
+class HelpSelect(discord.ui.Select):
+    def __init__(self, current: str) -> None:
+        super().__init__(
+            placeholder="Choose a category",
+            options=[
+                discord.SelectOption(
+                    label=label, value=key, emoji=emoji, default=key == current
+                )
+                for key, (emoji, label, _s, _f) in PAGES.items()
+            ],
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        key = self.values[0]
+        await interaction.response.edit_message(
+            embed=build_embed(key), view=HelpView(key)
+        )
+
+
+class HelpView(discord.ui.View):
+    def __init__(self, current: str = "start") -> None:
+        super().__init__(timeout=600)
+        self.add_item(HelpSelect(current))
 
 
 class Help(commands.Cog):
@@ -9,79 +297,12 @@ class Help(commands.Cog):
 
     @app_commands.command(
         name="help",
-        description="View the list of available commands."
+        description="Every command and feature of the bot."
     )
-    async def help(
-        self,
-        interaction: discord.Interaction
-    ) -> None:
-
-        embed = discord.Embed(
-            title="📖 osu!Romania Commands",
-            description=(
-                "Everything you need to use the osu!Romania Discord bot."
-            ),
-            color=discord.Color.blurple()
+    async def help(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_message(
+            embed=build_embed("start"), view=HelpView("start"), ephemeral=True
         )
-
-        embed.add_field(
-            name="🔗 Account",
-            value=(
-                "`/link` — Link your osu! account\n"
-                "`/unlink` — Remove your linked account"
-            ),
-            inline=False
-        )
-
-        embed.add_field(
-            name="👤 Profiles",
-            value=(
-                "`/profile` — View your linked profile\n"
-                "`/profile username:<player>` — View any osu! player\n"
-                "`/profile member:<member>` — View a linked Discord member\n"
-                "`/recent` — View your most recent play\n"
-                "`/recent username:<player>` — View another player's recent play\n"
-                "`/top` — View your best osu! plays\n"
-                "`/top username:<player>` — View another player's top plays\n"
-                "`/refresh-rank` — Refresh your Rank Role" 
-            ),
-            inline=False
-        )
-
-        embed.add_field(
-            name="🏆 Leaderboards",
-            value=(
-                "`/leaderboard` — View the server osu! leaderboard\n"
-                "`/county leaderboard:<county>` — View each county osu! leaderboard\n"
-                "Use the command options to filter the rankings when available."
-            ),
-            inline=False
-        )
-
-        embed.add_field(
-            name="🗺️ Beatmaps",
-            value=(
-                "Post any osu! beatmap link in chat and the bot will "
-                "automatically display map information and the server leaderboard."
-            ),
-            inline=False
-        )
-
-        embed.add_field(
-            name="🇷🇴 Romania Features",
-            value=(
-                "• County information\n"
-                "• County rankings\n"
-                "• Automatic rank roles"
-            ),
-            inline=False
-        )
-
-        embed.set_footer(
-            text="More commands will be added over time."
-        )
-
-        await interaction.response.send_message(embed=embed)
 
 
 async def setup(bot: commands.Bot):
