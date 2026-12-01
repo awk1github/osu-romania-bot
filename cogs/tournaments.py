@@ -30,6 +30,7 @@ from utils import tournament_pool as pools
 from utils import tournament_skill as skill
 from utils import tournament_submit as submit
 from utils import tournament_social as social
+from utils import tournament_live as tlive
 from views.tournament import (
     FollowButton,
     HubPageButton,
@@ -2252,6 +2253,7 @@ class Tournaments(commands.Cog):
         self.bot = bot
         self.import_lock = asyncio.Lock()
         self.hub_tick = 0
+        self.sync_running = False
         db.ensure_tables()
 
     async def cog_load(self) -> None:
@@ -2292,6 +2294,14 @@ class Tournaments(commands.Cog):
                         guild, list(db.get_brackets(guild.id))
                     )
 
+            # Sheets of running tournaments: lineup, pool, and (when
+            # a live channel is set) schedule and results. Runs in its
+            # own task: reading a sheet and fetching lobbies is slow.
+            if not self.sync_running and (
+                self.hub_tick % tlive.SYNC_FEED_EVERY == 0
+            ):
+                social.spawn(self.run_live_sync(self.hub_tick))
+
         except Exception as error:
             # One bad pass must not stop the loop.
             print(
@@ -2302,6 +2312,28 @@ class Tournaments(commands.Cog):
     @background_loop.before_loop
     async def before_background_loop(self) -> None:
         await self.bot.wait_until_ready()
+
+    async def run_live_sync(self, tick: int) -> None:
+        """Sync the sheets that are due: tournaments with a live feed
+        often, the others (lineup and pool only) less often."""
+
+        self.sync_running = True
+
+        try:
+            for row in tlive.syncable():
+                live = tlive.get_live(row["id"]) is not None
+
+                if live or tick % tlive.SYNC_LINEUP_EVERY == 0:
+                    await tlive.sync_tournament(
+                        self.bot,
+                        row,
+                        live,
+                        resolve_romanian_names,
+                        self.refresh_posts,
+                        map_titles,
+                    )
+        finally:
+            self.sync_running = False
 
     # --------------------------------------------------
     # SHARED
@@ -3277,6 +3309,113 @@ class Tournaments(commands.Cog):
             ephemeral=True,
         )
 
+    @tournament.command(
+        name="live",
+        description="Live feed: schedule and results from the tournament's sheet.",
+    )
+    @app_commands.describe(
+        tournament_id="Pick the tournament from the list.",
+        channel="Channel for the schedule and the live results.",
+        off="Switch the live feed off.",
+    )
+    async def live(
+        self,
+        interaction: discord.Interaction,
+        tournament_id: int,
+        channel: discord.TextChannel | None = None,
+        off: bool = False,
+    ) -> None:
+        row = await self.load_manageable(interaction, tournament_id)
+
+        if row is None:
+            return
+
+        cfg = tlive.get_live(tournament_id)
+
+        if off:
+            tlive.clear_live(tournament_id)
+            await interaction.response.send_message(
+                embed=EmbedFactory.success(
+                    "Live Feed Off",
+                    f"**{row['name']}** is no longer posted live. The "
+                    "lineup still updates from the sheet.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if channel is None:
+            text = (
+                f"Posting to <#{cfg['channel_id']}>."
+                if cfg
+                else "Not active. Pick a `channel` to switch it on."
+            )
+            await interaction.response.send_message(
+                embed=EmbedFactory.info(f"Live Feed — {row['name']}", text),
+                ephemeral=True,
+            )
+            return
+
+        if not row["sheet_url"]:
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "No Sheet",
+                    "The live feed reads the tournament's Google Sheet. "
+                    "Add its link with `/tournament edit` first.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if not os.getenv("GOOGLE_API_KEY"):
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "Not Set Up",
+                    "The bot has no `GOOGLE_API_KEY`, so it cannot read "
+                    "sheets.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        me = interaction.guild.me
+        permissions = channel.permissions_for(me)
+
+        if not (permissions.send_messages and permissions.embed_links):
+            await interaction.response.send_message(
+                embed=EmbedFactory.error(
+                    "No Access",
+                    f"I need to send messages and embeds in {channel.mention}.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        tlive.set_live(tournament_id, interaction.guild.id, channel.id)
+
+        await interaction.response.send_message(
+            embed=EmbedFactory.success(
+                "Live Feed On",
+                f"**{row['name']}** will post its schedule and results "
+                f"in {channel.mention}. The sheet is read every few "
+                "minutes; matches that already exist are saved quietly "
+                "and only new results are posted.",
+            ),
+            ephemeral=True,
+        )
+
+        social.spawn(
+            tlive.sync_tournament(
+                self.bot,
+                row,
+                True,
+                resolve_romanian_names,
+                self.refresh_posts,
+                map_titles,
+            )
+        )
+
+    @live.autocomplete("tournament_id")
     @notify.autocomplete("tournament_id")
     @refresh.autocomplete("tournament_id")
     async def notify_tournament_autocomplete(

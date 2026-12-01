@@ -226,3 +226,7 @@ Made with ❤️ for the **osu!Romania** community.
 ## Swiss stage
 
 `/tournament import` and `/tournament wiki-edit` have an optional `swiss_stage` flag (like `group_stage`). A sheet tab or heading called Swiss / Swiss Stage / Swiss Round N is also detected automatically and counted as one "Swiss Stage" ranked after the qualifiers and before group stage and playoffs. Format shows as e.g. "Swiss stage + RO16".
+
+## Live feed and automatic lineup
+
+Tournaments with a Google Sheet link (open or ongoing) are re-read by the bot: every ~30 minutes new Romanian players in the team list are added to the lineup (posts re-rendered, followers told) and the Mappool tab is stored. `/tournament live <tournament> <channel>` turns on the live feed (needs `GOOGLE_API_KEY`): every ~5 minutes the schedule tabs are parsed into one schedule message that is edited in place, and each finished lobby with Romanian players is stored and posted as a result card with the picked maps named from the sheet mappool (NM2, HD1...). Matches that exist when the feed is switched on are saved quietly. Schedule times are read as UTC unless the cell names a zone; Discord shows them in each reader's own time zone.

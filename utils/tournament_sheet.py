@@ -288,6 +288,8 @@ class SheetScan:
     # Players listed under a Romanian team heading whom the bot does
     # not know yet: normalised name -> name as written.
     romanian_extra: dict[str, str] = field(default_factory=dict)
+    # The raw tabs, kept for the schedule scan.
+    tabs: list = field(default_factory=list, repr=False)
 
     def roster_for(
         self,
@@ -740,5 +742,7 @@ async def read_sheet(
 
         if found:
             scan = scan_sheet(tabs, known, names)
+
+    scan.tabs = tabs
 
     return title, scan
