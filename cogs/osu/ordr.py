@@ -61,7 +61,7 @@ async def _edit(
     try:
         await interaction.edit_original_response(
             content=content,
-            embed=embed,
+            embeds=[embed] if embed is not None else [],
             allowed_mentions=discord.AllowedMentions(users=mention),
         )
     except discord.HTTPException:
@@ -130,7 +130,13 @@ async def run_render(
             return
 
         done = asyncio.Event()
-        state: dict = {"id": None, "last": 0.0, "pending": []}
+        state: dict = {
+            "id": None, "last": 0.0, "pending": [], "finished": False,
+        }
+        # socketio runs each event handler as its own task, so a slow
+        # "progress" edit can land after "done" and bring the embed back.
+        # Edits are serialised and nothing is edited once finished.
+        edit_lock = asyncio.Lock()
         sio = socketio.AsyncClient()
 
         async def handle(kind: str, payload: dict) -> None:
@@ -142,6 +148,14 @@ async def run_render(
                 return
             footer = f"Render ID: {rid}"
 
+            async with edit_lock:
+                if state["finished"]:
+                    return
+                if kind in ("failed", "done"):
+                    state["finished"] = True
+                await apply(kind, payload, rid, footer)
+
+        async def apply(kind: str, payload: dict, rid, footer: str) -> None:
             if kind == "added":
                 await _edit(interaction, embed=_embed(
                     "Added replay to queue", "This shouldn't take long...",
