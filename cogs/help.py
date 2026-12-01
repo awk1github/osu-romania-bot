@@ -142,6 +142,7 @@ PAGES: dict[str, tuple[str, str, str, list[tuple[str, str]]]] = {
         "a menu and buttons for every page.",
         [
             ("Pages", (
+                "(stats pages use only the hub's own bracket; the Scene hub lists open-rank tournaments only)\n"
                 "**Overview** — scene totals, active tournaments, fun fact, "
                 "a permanent **Next matches** block (upcoming matches of "
                 "every running tournament, 🇷🇴 on Romanian players)\n"

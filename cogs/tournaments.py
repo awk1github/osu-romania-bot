@@ -2419,7 +2419,8 @@ class Tournaments(commands.Cog):
         """(items, embeds) of a hub board. Blocking: run in a thread."""
 
         items = db.active_tournaments(guild_id, bracket)
-        summary = scene_stats.overview(guild_id)
+        scope = db.Scope(guild_id, bracket)
+        summary = scene_stats.overview(scope)
         review = submit.get_settings(guild_id)
         embeds = hub.build_hub(
             db.bracket_label(bracket),
@@ -2427,7 +2428,7 @@ class Tournaments(commands.Cog):
             hub.recent_results(guild_id, bracket),
             review["review_channel_id"] if review else None,
             fact=scene_stats.fun_fact(summary),
-            cards=scene_stats.hub_cards(guild_id, summary),
+            cards=scene_stats.hub_cards(scope, summary),
             schedule=tlive.schedule_text(guild_id, None, bracket),
         )
 

@@ -828,21 +828,25 @@ class HubPageButton(
             return
 
         guild_id = interaction.guild.id
+        scope = db.Scope(guild_id, self.bracket)
 
         if self.page == "overview":
             embeds = [
                 await asyncio.to_thread(
                     lambda: scene_stats.overview_embed(
-                        scene_stats.overview(guild_id)
+                        scene_stats.overview(scope),
+                        None
+                        if self.bracket == db.SCENE
+                        else db.bracket_label(self.bracket),
                     )
                 )
             ]
         elif self.page == "players":
             embeds = await asyncio.to_thread(
                 lambda: scene_stats.players_embeds(
-                    scene_stats.player_stats(guild_id),
+                    scene_stats.player_stats(scope),
                     scene_stats.player_stats(
-                        guild_id, scene_stats.RECENT_DAYS
+                        scope, scene_stats.RECENT_DAYS
                     ),
                 )
             )
@@ -851,8 +855,8 @@ class HubPageButton(
         elif self.page == "perf":
             scores, perfs = await asyncio.to_thread(
                 lambda: (
-                    scene_stats.top_scores(guild_id, 5),
-                    scene_stats.match_performances(guild_id),
+                    scene_stats.top_scores(scope, 5),
+                    scene_stats.match_performances(scope),
                 )
             )
             titles = await map_titles(
@@ -862,11 +866,11 @@ class HubPageButton(
                 scene_stats.performances_embed(scores, perfs, titles)
             ]
         elif self.page == "pools":
-            data = await asyncio.to_thread(pool_stats.global_pools, guild_id)
+            data = await asyncio.to_thread(pool_stats.global_pools, scope)
             titles = await map_titles(pool_stats.global_ids(data))
             embeds = [pool_stats.global_embed(data, titles)]
         elif self.page == "records":
-            data = await asyncio.to_thread(scene_stats.records, guild_id)
+            data = await asyncio.to_thread(scene_stats.records, scope)
             titles = await map_titles(scene_stats.record_map_ids(data))
             embeds = [scene_stats.records_embed(data, titles)]
         elif self.page == "mine":
@@ -882,7 +886,7 @@ class HubPageButton(
                 ]
             else:
                 mine = await asyncio.to_thread(
-                    lambda: scene_stats.player_stats(guild_id).get(
+                    lambda: scene_stats.player_stats(scope).get(
                         account["osu_id"]
                     )
                 )
@@ -896,7 +900,7 @@ class HubPageButton(
                         scene_stats.my_stats_embed,
                         account["osu_id"],
                         account["osu_username"],
-                        guild_id,
+                        scope,
                         titles,
                     )
                 ]

@@ -55,7 +55,11 @@ def recent_months(now: datetime, count: int = MONTHS_SHOWN) -> list[str]:
     return months[::-1]
 
 
-def overview(guild_id: int, now: datetime | None = None) -> Overview:
+def overview(
+    scope: "db.Scope | int", now: datetime | None = None
+) -> Overview:
+    scope = db.as_scope(scope)
+    guild_id = scope.guild_id
     now = now or datetime.now(timezone.utc)
     data = Overview()
     wanted = recent_months(now)
@@ -64,7 +68,8 @@ def overview(guild_id: int, now: datetime | None = None) -> Overview:
     with db.connect() as conn:
         for row in conn.execute(
             "SELECT status, COALESCE(start_date, registration_deadline) AS d"
-            " FROM tournaments WHERE guild_id = ? AND status != 'cancelled'",
+            " FROM tournaments WHERE guild_id = ? AND status != 'cancelled'"
+            + db.scope_extra(scope),
             (guild_id,),
         ):
             data.tournaments += 1
@@ -75,7 +80,7 @@ def overview(guild_id: int, now: datetime | None = None) -> Overview:
             if month in per_month:
                 per_month[month][0] += 1
 
-        ids = "SELECT id FROM tournaments WHERE guild_id = ?"
+        ids = "SELECT id FROM tournaments WHERE guild_id = ?" + db.scope_extra(scope)
 
         data.matches = conn.execute(
             f"SELECT COUNT(*) FROM tournament_matches WHERE kind = 'match'"
@@ -123,19 +128,24 @@ def overview(guild_id: int, now: datetime | None = None) -> Overview:
     names = skill.romanian_names()
 
     with db.connect() as conn:
-        data.players = len(
-            {
-                row[0]
-                for row in conn.execute(
-                    "SELECT DISTINCT osu_id FROM tournament_match_scores"
-                )
-            }
-            & set(names)
-        )
+        in_scope = {
+            row[0]
+            for row in conn.execute(
+                "SELECT DISTINCT osu_id FROM tournament_match_scores s"
+                " WHERE s.match_id IN (SELECT m.id FROM tournament_matches m"
+                f" WHERE m.tournament_id IN ({ids}))",
+                (guild_id,),
+            )
+        } & set(names)
+        data.players = len(in_scope)
 
     data.ignored = skill.ignored_scores()
     data.months = [(m, *per_month[m]) for m in wanted]
     board = skill.leaderboard()
+
+    if scope.bracket and scope.bracket != db.SCENE:
+        board = [entry for entry in board if entry[0] in in_scope]
+
     data.rated = len(board)
 
     if board:
@@ -194,9 +204,9 @@ def bar(value: int, top: int, width: int = 10) -> str:
     return "█" * filled + "░" * (width - filled)
 
 
-def overview_embed(data: Overview) -> discord.Embed:
+def overview_embed(data: Overview, label: str | None = None) -> discord.Embed:
     embed = discord.Embed(
-        title="📊 Romanian scene overview",
+        title=f"📊 {label or 'Romanian scene'} overview",
         description=(
             f"**{data.tournaments}** tournaments tracked "
             f"({data.active} active, {data.finished} finished)"
@@ -470,12 +480,14 @@ def cutoff_text(days: int | None, now: datetime | None = None) -> str | None:
 
 
 def player_stats(
-    guild_id: int,
+    guild_id: "db.Scope | int",
     days: int | None = None,
     now: datetime | None = None,
 ) -> dict[int, PlayerStat]:
     """Match and map numbers of every Romanian player, optionally recent."""
 
+    scope = db.as_scope(guild_id)
+    guild_id = scope.guild_id
     names = skill.romanian_names()
     since = cutoff_text(days, now)
     stats: dict[int, PlayerStat] = {}
@@ -492,7 +504,9 @@ def player_stats(
     )
     extra = (since,) if since else ()
     guild = (
-        "m.tournament_id IN (SELECT id FROM tournaments WHERE guild_id = ?)"
+        "m.tournament_id IN (SELECT id FROM tournaments WHERE guild_id = ?"
+        + db.scope_extra(scope)
+        + ")"
     )
 
     with db.connect() as conn:
@@ -734,9 +748,12 @@ def score_line_text(line: ScoreLine, titles: dict[int, str] | None) -> str:
     )
 
 
-def top_scores(guild_id: int, limit: int = 5) -> list[ScoreLine]:
+def top_scores(guild_id: "db.Scope | int", limit: int = 5) -> list[ScoreLine]:
     """The best valid score of each Romanian player, highest first."""
 
+    scope = db.as_scope(guild_id)
+    guild_id = scope.guild_id
+    extra = db.scope_extra(scope, "t.id")
     names = skill.romanian_names()
 
     with db.connect() as conn:
@@ -747,7 +764,7 @@ def top_scores(guild_id: int, limit: int = 5) -> list[ScoreLine]:
             FROM tournament_match_scores s
             JOIN tournament_matches m ON m.id = s.match_id
             JOIN tournaments t ON t.id = m.tournament_id
-            WHERE t.guild_id = ? AND s.passed = 1
+            WHERE t.guild_id = ?{extra} AND s.passed = 1
               AND {skill.valid_sql(conn)}
             ORDER BY s.score DESC
             """,
@@ -803,7 +820,7 @@ class MatchPerf:
 
 
 def match_performances(
-    guild_id: int,
+    guild_id: "db.Scope | int",
     min_maps: int = MIN_MAPS_FOR_COST,
 ) -> list[MatchPerf]:
     """
@@ -816,6 +833,9 @@ def match_performances(
     player needs at least `min_maps` maps to be listed.
     """
 
+    scope = db.as_scope(guild_id)
+    guild_id = scope.guild_id
+    extra = db.scope_extra(scope, "t.id")
     names = skill.romanian_names()
 
     with db.connect() as conn:
@@ -827,7 +847,7 @@ def match_performances(
             FROM tournament_match_scores s
             JOIN tournament_matches m ON m.id = s.match_id
             JOIN tournaments t ON t.id = m.tournament_id
-            WHERE t.guild_id = ? AND m.kind = 'match'
+            WHERE t.guild_id = ?{extra} AND m.kind = 'match'
               AND {skill.valid_sql(conn)}
             """,
             (guild_id,),
@@ -986,17 +1006,21 @@ def match_text(record: MatchRecord) -> str:
     )
 
 
-def decided_matches(guild_id: int) -> list[tuple[int, MatchRecord]]:
+def decided_matches(guild_id: "db.Scope | int") -> list[tuple[int, MatchRecord]]:
     """Decided matches with at least one Romanian player in them."""
+
+    scope = db.as_scope(guild_id)
+    guild_id = scope.guild_id
+    extra = db.scope_extra(scope, "t.id")
 
     with db.connect() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT m.id, m.stage, m.team_a, m.team_b, m.points_a, m.points_b,
                    m.mp_id, t.name AS tournament
             FROM tournament_matches m
             JOIN tournaments t ON t.id = m.tournament_id
-            WHERE t.guild_id = ? AND m.kind = 'match'
+            WHERE t.guild_id = ?{extra} AND m.kind = 'match'
               AND m.points_a IS NOT NULL AND m.points_b IS NOT NULL
               AND m.points_a != m.points_b
               AND m.team_a IS NOT NULL AND m.team_b IS NOT NULL
@@ -1026,7 +1050,7 @@ def decided_matches(guild_id: int) -> list[tuple[int, MatchRecord]]:
     ]
 
 
-def biggest_upset(guild_id: int) -> MatchRecord | None:
+def biggest_upset(guild_id: "db.Scope | int") -> MatchRecord | None:
     """The win with the largest rating gap in favour of the loser."""
 
     matches = decided_matches(guild_id)
@@ -1073,7 +1097,7 @@ def biggest_upset(guild_id: int) -> MatchRecord | None:
     return best
 
 
-def records(guild_id: int) -> dict[str, object]:
+def records(guild_id: "db.Scope | int") -> dict[str, object]:
     matches = [record for _, record in decided_matches(guild_id)]
     stats = player_stats(guild_id)
     perfs = match_performances(guild_id)
@@ -1189,7 +1213,7 @@ def linked_account(discord_id: int):
 def my_stats_embed(
     osu_id: int,
     username: str,
-    guild_id: int,
+    guild_id: "db.Scope | int",
     titles: dict[int, str] | None = None,
 ) -> discord.Embed:
     from utils import tournament_stats as tstats
@@ -1274,7 +1298,7 @@ def my_stats_embed(
 # --------------------------------------------------
 
 def hub_cards(
-    guild_id: int,
+    guild_id: "db.Scope | int",
     data: Overview,
 ) -> list[tuple[str, str, bool]]:
     """(title, text, inline) blocks for the hub's stats embed."""

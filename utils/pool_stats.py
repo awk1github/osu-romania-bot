@@ -287,16 +287,19 @@ class GlobalPools:
     labeled: list[tuple[int, str, str]] = field(default_factory=list)
 
 
-def global_pools(guild_id: int) -> GlobalPools:
+def global_pools(guild_id: "db.Scope | int") -> GlobalPools:
+    scope = db.as_scope(guild_id)
+    guild_id = scope.guild_id
+    extra = db.scope_extra(scope, "t.id")
     result = GlobalPools()
 
     with db.connect() as conn:
         pool = conn.execute(
-            """
+            f"""
             SELECT pm.tournament_id, pm.beatmap_id, pm.slot
             FROM tournament_pool_maps pm
             JOIN tournaments t ON t.id = pm.tournament_id
-            WHERE t.guild_id = ?
+            WHERE t.guild_id = ?{extra}
             """,
             (guild_id,),
         ).fetchall()
@@ -311,7 +314,7 @@ def global_pools(guild_id: int) -> GlobalPools:
             for r in conn.execute(
                 "SELECT t.id, t.name, i.label FROM tournament_pool_info i"
                 " JOIN tournaments t ON t.id = i.tournament_id"
-                " WHERE t.guild_id = ? ORDER BY t.id DESC",
+                " WHERE t.guild_id = ?" + extra + " ORDER BY t.id DESC",
                 (guild_id,),
             )
         ]
@@ -326,7 +329,7 @@ def global_pools(guild_id: int) -> GlobalPools:
             JOIN tournaments t ON t.id = m.tournament_id
             LEFT JOIN tournament_match_players p
                 ON p.match_id = s.match_id AND p.osu_id = s.osu_id
-            WHERE t.guild_id = ? AND s.passed = 1
+            WHERE t.guild_id = ?{extra} AND s.passed = 1
               AND {skill.valid_sql(conn)}
               AND s.beatmap_id IN (
                   SELECT beatmap_id FROM tournament_pool_maps

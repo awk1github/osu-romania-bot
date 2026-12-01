@@ -15,7 +15,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
 from init_db import DATABASE_PATH, SCHEMA
@@ -982,6 +982,50 @@ class HubItem:
     lineup_count: int
 
 
+class Scope(NamedTuple):
+    """Which tournaments a stats page covers: the guild, or one bracket."""
+
+    guild_id: int
+    bracket: str | None = None
+
+
+def as_scope(value: "Scope | int") -> Scope:
+    return value if isinstance(value, Scope) else Scope(value)
+
+
+def scope_extra(value: "Scope | int", column: str = "id") -> str:
+    """
+    SQL to append after a `guild_id = ?` test so it only keeps the
+    tournaments of the scope's bracket. Empty for the whole guild and
+    for the Scene (which spans everything). The ids come from our own
+    table, so they are written into the text.
+    """
+
+    scope = as_scope(value)
+
+    if not scope.bracket or scope.bracket == SCENE:
+        return ""
+
+    with connect() as connection:
+        rows = connection.execute(
+            "SELECT id, rank_min, rank_max FROM tournaments"
+            " WHERE guild_id = ? AND status != 'cancelled'",
+            (scope.guild_id,),
+        ).fetchall()
+
+    ids = [
+        int(row["id"])
+        for row in rows
+        if scope.bracket
+        in brackets_for_range(row["rank_min"], row["rank_max"])
+    ]
+
+    if not ids:
+        return " AND 0"
+
+    return f" AND {column} IN ({', '.join(map(str, ids))})"
+
+
 def active_tournaments(
     guild_id: int,
     bracket: str,
@@ -990,8 +1034,9 @@ def active_tournaments(
     Tournaments to list on a bracket's hub board.
 
     A digit bracket lists the active tournaments whose rank range
-    reaches it. The public Scene hub lists every active tournament,
-    so people can see what exists above or below their range.
+    reaches it. The public Scene hub lists only the open-rank ones
+    (no rank limit); restricted tournaments belong to their digit
+    hubs. The schedule block is separate and covers every tournament.
 
     Ongoing tournaments come first, then the ones still taking
     registrations, soonest deadline first. Each item links to the
@@ -1017,13 +1062,9 @@ def active_tournaments(
         items: list[HubItem] = []
 
         for row in rows:
-            if (
-                bracket != SCENE
-                and bracket
-                not in brackets_for_range(
-                    row["rank_min"],
-                    row["rank_max"],
-                )
+            if bracket not in brackets_for_range(
+                row["rank_min"],
+                row["rank_max"],
             ):
                 continue
 
