@@ -40,6 +40,7 @@ class OsuRomania(commands.Bot):
             "cogs.osu.leaderboard",
             "cogs.osu.listeners",
             "cogs.osu.chat_commands",
+            "cogs.osu.ordr",
         ]
 
         for extension in extensions:
