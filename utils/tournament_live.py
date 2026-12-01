@@ -1264,6 +1264,7 @@ async def sync_tournament(
             known_names,
             id_names,
             resolve,
+            sheet.resolve_beatmapsets,
         )
 
         # ---- lineup ----

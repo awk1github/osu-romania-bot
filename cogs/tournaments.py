@@ -3577,6 +3577,7 @@ class Tournaments(commands.Cog):
             known_names,
             id_names,
             resolve_romanian_names,
+            sheet.resolve_beatmapsets,
         )
         links = scan.links
 

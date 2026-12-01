@@ -106,7 +106,9 @@ _STAGE_FIXED = [
 _STAGE_ROUND = re.compile(
     r"(?:round\s*of|ro|top)\s*-?\s*(\d{1,3})"
 )
-_STAGE_FILLER = re.compile(r"\b(?:stage|bracket|round|matches)\b")
+_STAGE_FILLER = re.compile(
+    r"\b(?:stage|bracket|round|matches|menu|mappool|pool|maps)\b"
+)
 
 
 def normalize_stage(text: str | None) -> tuple[str, int] | None:

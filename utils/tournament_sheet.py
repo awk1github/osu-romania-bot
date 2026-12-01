@@ -61,6 +61,21 @@ STAFF_HEADERS = {
 }
 COLUMN_COST = 3
 
+# A team list without a "Team name" column often puts each team on one
+# row: the name first, then its players, with a row of ranks (and the
+# osu! usernames) right under it. A headline this close above a row
+# means that row belongs to the headline instead.
+HEADER_SCAN_ROWS = 60
+SHORT_STAGE = 5
+MAX_SET_LOOKUPS = 80
+MARGIN_COLUMNS = 6
+LEGEND_MARKS = {"■", "□", "▪", "◼", "◾", "▮"}
+STAGE_HEADERS = {"stage", "round", "phase", "fase", "runda"}
+ROW_TEAM_MIN_NAMES = 3
+SOLO_LIST_MIN = 4
+HEADING_REACH = 10
+ROW_TEAM_REACH = 2
+
 # Team headings that mean "all of these players are Romanian", as in a
 # national team tournament. Their players are found by name even when
 # the bot does not know them yet.
@@ -74,7 +89,13 @@ _URL = re.compile(r"https?://|osu\.ppy\.sh", re.IGNORECASE)
 _NOT_A_TEAM_TEXT = re.compile(
     r"avg\.?\s*rank|average\s*rank|\brank\s*[:#]|registered|"
     r"\b(?:team|player)s?\s+(?:listing|list)\b|^\d+\s+(?:players|teams)\b|"
-    r"^[#=@]"
+    r"\breservation\s+list\b|\bteams?\s*:\s*\d|"
+    r"^[#=@]|^\d\s*v\s*\d$"
+)
+
+# A time zone next to a team name ("UTC-6") on a heading row.
+_TIMEZONE = re.compile(
+    r"^(?:utc|gmt)\s*(?:[+\-\u2212]\s*\d{1,2}(?::\d\d)?)?$", re.IGNORECASE
 )
 
 # Header cells of a match table: team 1 | score | team 2 | mp link.
@@ -97,9 +118,22 @@ TEAMMATE_MAX_COST = 12
 _NOT_A_NAME = re.compile(
     r"^(?:seed|rank|avg|average|total|discord|time\s*zone|tz|captain|"
     r"players?|subs?|substitutes?|team|echipa|staff|referee|streamer|"
-    r"status|notes?|region|country|pp)\b"
+    r"status|notes?|region|country|pp|utc|gmt)\b"
 )
 _TOTAL_TEAMS = re.compile(r"^total\s+(?:teams|echipe)$")
+
+# "214 teams registered", "TOTAL: 27", "Teams: 40": the size of the
+# field written in one cell. Leagues are counted one by one
+# ("Major League Teams: 30", "Minor League Teams: 33").
+_COUNT_TEXT = re.compile(
+    r"^(\d{1,4})\s+teams?\s+(?:registered|signed|total|so far)\b|"
+    r"^total\s*(?:teams)?\s*[:=]\s*(\d{1,4})$|"
+    r"^teams\s*(?:registered)?\s*[:=]\s*(\d{1,4})$",
+    re.IGNORECASE,
+)
+_LEAGUE_COUNT = re.compile(
+    r"\bleague\s+teams?\s*:\s*(\d{1,4})\b", re.IGNORECASE
+)
 
 # 'Div 2', 'Division II', 'D3' at the start of a tab name.
 _DIVISION = re.compile(
@@ -219,6 +253,12 @@ _BEATMAP_URL = re.compile(
     r"(?P<id>\d+)",
     re.IGNORECASE,
 )
+# A link to a whole beatmap set (no difficulty in it): the difficulty
+# is named in the cell text, "Artist - Title [Difficulty]".
+_SET_URL = re.compile(
+    r"osu\.ppy\.sh/(?:beatmapsets|s)/(?P<set>\d+)(?!\d|#)", re.IGNORECASE
+)
+_DIFFICULTY = re.compile(r"\[([^\[\]]+)\]\s*$")
 _SLOT = re.compile(
     r"^(nm|hd|hr|dt|fm|tb|ez|ht|fl|cm|rc|ln|sv|tiebreaker)\s*-?\s*(\d+)?$",
     re.IGNORECASE,
@@ -235,7 +275,21 @@ class PoolMap:
     division: str | None = None
 
 
-def scan_pools(tabs: Iterable[tuple[str, list[Row]]]) -> list[PoolMap]:
+@dataclass(frozen=True, slots=True)
+class SetMap:
+    """A pool map the sheet links by beatmap set and difficulty name."""
+
+    stage: str
+    slot: str | None
+    set_id: int
+    version: str
+    division: str | None = None
+
+
+def scan_pools(
+    tabs: Iterable[tuple[str, list[Row]]],
+    sets: list[SetMap] | None = None,
+) -> list[PoolMap]:
     """
     The maps listed on the mappool tab(s): every osu! beatmap link of
     those tabs, with the slot label of its row (NM1, HD2...) and the
@@ -258,6 +312,7 @@ def scan_pools(tabs: Iterable[tuple[str, list[Row]]]) -> list[PoolMap]:
         for row in rows:
             slot = None
             ids: list[int] = []
+            row_sets: list[tuple[int, str]] = []
 
             # A 'map id' column holds bare numbers instead of links.
             for c, cell in enumerate(row):
@@ -291,6 +346,21 @@ def scan_pools(tabs: Iterable[tuple[str, list[Row]]]) -> list[PoolMap]:
 
                         if mode == "osu":
                             ids.append(int(found.group("id")))
+
+                    for found in _SET_URL.finditer(part or ""):
+                        diff = _DIFFICULTY.search(text or "")
+
+                        if diff:
+                            row_sets.append(
+                                (int(found.group("set")), diff.group(1))
+                            )
+
+            if sets is not None and not ids:
+                for set_id, version in row_sets:
+                    found_map = SetMap(stage, slot, set_id, version, division)
+
+                    if found_map not in sets:
+                        sets.append(found_map)
 
             for beatmap_id in dict.fromkeys(ids):
                 key = (division, stage, beatmap_id)
@@ -328,6 +398,8 @@ class SheetScan:
     teammates: dict[str, list[str]] = field(default_factory=dict)
     # 'Total Teams: 17' on a team list, when the sheet says it.
     total_teams: int | None = None
+    # Pool maps linked by set + difficulty name; read_sheet resolves them.
+    set_maps: list = field(default_factory=list)
     # The raw tabs, kept for the schedule scan.
     tabs: list = field(default_factory=list, repr=False)
 
@@ -530,7 +602,7 @@ def scan_sheet(
     tabs = [(tab, rows) for tab, rows in tabs]
 
     scan = SheetScan()
-    scan.pools = scan_pools(tabs)
+    scan.pools = scan_pools(tabs, scan.set_maps)
     seen: set[int] = set()
 
     # ---- 1. links, stages and rows ----------------------------------
@@ -541,12 +613,49 @@ def scan_sheet(
         staff_columns = _staff_columns(rows)
         headers = _match_headers(rows)
 
+        stage_columns = {
+            c
+            for row in rows[:HEADER_SCAN_ROWS]
+            for c, cell in enumerate(row)
+            if _norm(_visible(cell)) in STAGE_HEADERS
+        }
+
         for r, row in enumerate(rows):
             pending: list[tuple[str, int]] = []
+            data_row = _filled(row) > HEADING_MAX_CELLS
+            # A colour key ("■ Grand Finals") names stages without
+            # starting one.
+            legend = any(_visible(cell) in LEGEND_MARKS for cell in row)
 
-            for cell in row:
+            for c, cell in enumerate(row):
                 for text in cell:
                     heading = normalize_stage(text)
+
+                    # "RO16", "GF" in the margin of a match row are the
+                    # bracket's own labels, not a heading, unless the
+                    # sheet has a stage column.
+                    if heading and legend:
+                        continue
+
+                    # Beyond the right edge of the match table above:
+                    # the bracket drawing's labels ("SF", "GF").
+                    above = [h for h in headers if h[0] < r]
+
+                    if (
+                        heading
+                        and above
+                        and len(text.strip()) <= SHORT_STAGE
+                        and c > max(above[-1][1], above[-1][2]) + MARGIN_COLUMNS
+                    ):
+                        continue
+
+                    if (
+                        heading
+                        and data_row
+                        and c not in stage_columns
+                        and len(text.strip()) <= SHORT_STAGE
+                    ):
+                        continue
 
                     if heading:
                         stage = heading[0]
@@ -610,8 +719,22 @@ def scan_sheet(
             team_col: int | None = None
             column_heads: set[tuple[int, int]] = set()
 
+            leagues = 0
+
             for r, row in enumerate(rows):
                 texts = [_norm(_visible(cell)) for cell in row]
+
+                for cell in row:
+                    shown = _visible(cell)
+                    counted = _COUNT_TEXT.match(shown)
+                    league = _LEAGUE_COUNT.search(shown)
+
+                    if counted and scan.total_teams is None:
+                        scan.total_teams = int(
+                            next(g for g in counted.groups() if g)
+                        )
+                    elif league:
+                        leagues += int(league.group(1))
 
                 for c, key in enumerate(texts):
                     if _TOTAL_TEAMS.match(key):
@@ -647,12 +770,18 @@ def scan_sheet(
                             teams.append((rr, team_col, value))
                             column_heads.add((rr, team_col))
 
+            if leagues and scan.total_teams is None:
+                scan.total_teams = leagues
+
             for r, row in enumerate(rows):
                 # A team heading sits (almost) alone on its row. A row
                 # full of names is a list of players, e.g. a 1v1
                 # tournament's players tab, where the neighbouring
                 # player must not be taken for a team.
                 filled = filled_counts[r]
+                with_zone = any(
+                    _TIMEZONE.match(_visible(cell)) for cell in row
+                )
 
                 for c, cell in enumerate(row):
                     key = _norm(_visible(cell))
@@ -669,7 +798,11 @@ def scan_sheet(
                         players.append((r, c, known[key]))
                     elif key in candidates and filled <= HEADING_MAX_CELLS:
                         teams.append((r, c, candidates[key]))
-                    elif filled == 1 and _looks_like_team(key):
+                    elif (
+                        (filled == 1 or (filled == 2 and with_zone))
+                        and not _TIMEZONE.match(_visible(cell))
+                        and _looks_like_team(key)
+                    ):
                         # A name alone on its row is a team heading,
                         # even for a team that never appears in a
                         # match row (it may have been knocked out
@@ -683,11 +816,71 @@ def scan_sheet(
                     ):
                         others.append((r, c, _visible(cell)))
 
+            # ---- one row per team: "Team | player | player ..." ----
+            row_teams: set[tuple[int, int]] = set()
+
+            if not column_heads:
+                headings = [team_row for team_row, _, _ in teams]
+
+                for r, row in enumerate(rows):
+                    if any(0 <= r - h <= HEADING_REACH for h in headings):
+                        continue
+
+                    lead = None
+                    names_in_row = 0
+
+                    for c, cell in enumerate(row):
+                        text = _visible(cell)
+
+                        if not text or _is_number(_norm(text)):
+                            continue
+
+                        if lead is None:
+                            # A row opened by '#123' or '@handle' holds
+                            # ranks and handles, not a team.
+                            if text.startswith(("#", "@")):
+                                break
+
+                            lead = (c, text)
+
+                        if not text.startswith(("#", "@")):
+                            names_in_row += 1
+
+                    if lead is None or names_in_row < ROW_TEAM_MIN_NAMES:
+                        continue
+
+                    c, text = lead
+                    key = _norm(text)
+
+                    if (
+                        key in known
+                        or _LABEL.match(key)
+                        or not _looks_like_team(key)
+                    ):
+                        continue
+
+                    # Right below another name: the same person's
+                    # username, not the start of a team.
+                    if r > 0 and c < len(rows[r - 1]):
+                        above = _visible(rows[r - 1][c])
+
+                        if above and not _is_number(_norm(above)):
+                            continue
+
+                    teams.append((r, c, text))
+                    column_heads.add((r, c))
+                    row_teams.add((r, c))
+
             def nearest_cost(r: int, c: int) -> tuple[int, str] | None:
                 best = None
 
                 for tr, tc, team in teams:
                     if tr > r or r - tr > MAX_ROSTER_DISTANCE:
+                        continue
+
+                    # A team named on its players' row only owns that
+                    # row and the ranks / usernames right under it.
+                    if (tr, tc) in row_teams and r - tr > ROW_TEAM_REACH:
                         continue
 
                     # Team and players on one row: that team.
@@ -707,6 +900,8 @@ def scan_sheet(
                 return found[1] if found else None
 
             heads = {_norm(team) for _, _, team in teams}
+            known_cells = {(r, c) for r, c, _ in players}
+            name_cells = {(r, c) for r, c, _ in others} | known_cells
 
             for r, c, text in others:
                 team = nearest(r, c)
@@ -716,6 +911,13 @@ def scan_sheet(
 
                 key = _norm(text)
                 found = nearest_cost(r, c)
+
+                # Two names stacked in one column are the same person
+                # (display name above, osu! username below): keep the
+                # lower one, and none when the upper one is a known
+                # player.
+                if (r + 1, c) in name_cells or (r - 1, c) in known_cells:
+                    continue
 
                 if (
                     found
@@ -732,8 +934,21 @@ def scan_sheet(
             division = division_of_tab(tab)
             divided = scan.rosters.setdefault(division, {})
 
-            for r, c, osu_id in players:
-                team = nearest(r, c)
+            placed = [(osu_id, nearest(r, c)) for r, c, osu_id in players]
+            teams_used = {_norm(team) for _, team in placed if team}
+
+            # Every player under one label that is no national team
+            # ("Banned", "Players"): a list of single players, not a
+            # team. Each one stands for themselves.
+            alone = (
+                len(placed) >= SOLO_LIST_MIN
+                and len(teams_used) == 1
+                and not teams_used & ROMANIA_HEADINGS
+            )
+
+            for osu_id, team in placed:
+                if alone:
+                    team = names.get(osu_id, str(osu_id))
 
                 if team and osu_id not in divided:
                     entry = (names.get(osu_id, str(osu_id)), team)
@@ -780,6 +995,63 @@ def rows_from_grid(payload: dict[str, Any]) -> list[tuple[str, list[Row]]]:
 
 Resolver = Callable[[list[str]], Awaitable[dict[str, tuple[int, str]]]]
 
+# beatmap set ids -> {set id: [(beatmap id, difficulty name, mode)]}
+SetResolver = Callable[
+    [list[int]], Awaitable[dict[int, list[tuple[int, str, str]]]]
+]
+
+
+async def add_set_maps(scan: SheetScan, resolve_sets: SetResolver) -> None:
+    """Turn the set + difficulty links of the pool into beatmap ids."""
+
+    try:
+        found = await resolve_sets(
+            sorted({item.set_id for item in scan.set_maps})
+        )
+    except Exception:  # noqa: BLE001 - the pool is a bonus, never fatal
+        return
+
+    have = {(p.division, p.stage, p.beatmap_id) for p in scan.pools}
+
+    for item in scan.set_maps:
+        beatmaps = [b for b in found.get(item.set_id, []) if b[2] == "osu"]
+        wanted = _norm(item.version)
+        match = next((b for b in beatmaps if _norm(b[1]) == wanted), None)
+
+        if match is None:
+            continue
+
+        key = (item.division, item.stage, match[0])
+
+        if key not in have:
+            have.add(key)
+            scan.pools.append(
+                PoolMap(item.stage, item.slot, match[0], item.division)
+            )
+
+
+async def resolve_beatmapsets(
+    ids: list[int],
+) -> dict[int, list[tuple[int, str, str]]]:
+    """Ask osu! for the difficulties of each beatmap set."""
+
+    from utils.osu_api import OsuAPI
+
+    result: dict[int, list[tuple[int, str, str]]] = {}
+
+    for set_id in ids[:MAX_SET_LOOKUPS]:
+        data = await OsuAPI.get_beatmapset(set_id)
+
+        if not data:
+            continue
+
+        result[set_id] = [
+            (b["id"], b.get("version", ""), b.get("mode", "osu"))
+            for b in data.get("beatmaps") or []
+        ]
+
+    return result
+
 
 async def read_sheet(
     sheet_id: str,
@@ -787,6 +1059,7 @@ async def read_sheet(
     known: dict[str, int] | None = None,
     names: dict[int, str] | None = None,
     resolve: Resolver | None = None,
+    resolve_sets: SetResolver | None = None,
 ) -> tuple[str, SheetScan]:
     """
     Download a public sheet and scan it.
@@ -849,5 +1122,8 @@ async def read_sheet(
             scan = scan_sheet(tabs, known, names)
 
     scan.tabs = tabs
+
+    if scan.set_maps and resolve_sets:
+        await add_set_maps(scan, resolve_sets)
 
     return title, scan
