@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 
 import discord
 
+from utils import pool_stats
 from utils import scene_stats
 from utils import tournaments as db
 from utils.embeds import EmbedFactory
@@ -670,6 +671,7 @@ HUB_PAGES = {
     "records": ("Records", "🏆"),
     "rankings": ("Rankings", "🏅"),
     "perf": ("Performances", "🎯"),
+    "pools": ("Pools", "🎼"),
     "versus": ("Head to head", "⚔️"),
     "mine": ("My stats", "🙋"),
 }
@@ -859,6 +861,10 @@ class HubPageButton(
             embeds = [
                 scene_stats.performances_embed(scores, perfs, titles)
             ]
+        elif self.page == "pools":
+            data = await asyncio.to_thread(pool_stats.global_pools, guild_id)
+            titles = await map_titles(pool_stats.global_ids(data))
+            embeds = [pool_stats.global_embed(data, titles)]
         elif self.page == "records":
             data = await asyncio.to_thread(scene_stats.records, guild_id)
             titles = await map_titles(scene_stats.record_map_ids(data))
@@ -919,6 +925,41 @@ class HubPageButton(
                 ]
 
         await interaction.followup.send(embeds=embeds, ephemeral=True)
+
+
+class PoolView(discord.ui.View):
+    """Stage picker under a tournament's pool stats."""
+
+    def __init__(self, name: str, pool: pool_stats.TournamentPool):
+        super().__init__(timeout=900)
+        self.name = name
+        self.pool = pool
+        self.stages = pool.stages
+
+        options = [
+            discord.SelectOption(
+                label=(stage or "No stage")[:100], value=str(index)
+            )
+            for index, stage in enumerate(self.stages[:25])
+        ]
+        select = discord.ui.Select(
+            placeholder="Pick a stage…", options=options
+        )
+        select.callback = self.pick
+        self.add_item(select)
+
+    async def pick(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer()
+
+        try:
+            stage = self.stages[int(interaction.data["values"][0])]
+        except (KeyError, IndexError, ValueError):
+            return
+
+        titles = await map_titles(pool_stats.listed_ids(self.pool, stage))
+        await interaction.edit_original_response(
+            embed=pool_stats.pool_embed(self.name, self.pool, stage, titles)
+        )
 
 
 def hub_view(bracket: str, rows: list[sqlite3.Row]) -> discord.ui.View:

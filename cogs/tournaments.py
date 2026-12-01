@@ -24,6 +24,7 @@ from utils import tournament_sheet as sheet
 from utils import tournament_stats as stats
 from utils import tournament_wiki as wiki_data
 from utils import scene_stats
+from utils import pool_stats
 from utils import tournament_hub as hub
 from utils import tournament_pool as pools
 from utils import tournament_skill as skill
@@ -34,6 +35,8 @@ from views.tournament import (
     HubPageButton,
     HubSelect,
     LFTButton,
+    PoolView,
+    map_titles,
     LFTDoneButton,
     UnfollowButton,
     build_post_view,
@@ -5111,6 +5114,94 @@ class Tournaments(commands.Cog):
             ephemeral=True,
         )
 
+    @app_commands.command(
+        name="tournament-pool",
+        description="A tournament's mappool with stats, or all pools.",
+    )
+    @app_commands.describe(
+        tournament="Tournament (leave empty for the stats of all pools).",
+        label="Name this pool, e.g. Week 12 (admins; use - to clear).",
+    )
+    async def tournament_pool(
+        self,
+        interaction: discord.Interaction,
+        tournament: int | None = None,
+        label: str | None = None,
+    ) -> None:
+        guild = interaction.guild
+
+        if guild is None:
+            await server_only(interaction)
+            return
+
+        await interaction.response.defer()
+
+        if tournament is None:
+            data = await asyncio.to_thread(pool_stats.global_pools, guild.id)
+            titles = await map_titles(pool_stats.global_ids(data))
+            await interaction.followup.send(
+                embed=pool_stats.global_embed(data, titles)
+            )
+            return
+
+        row = wiki_data.get(guild.id, tournament)
+
+        if row is None:
+            await interaction.followup.send(
+                embed=EmbedFactory.error(
+                    "Not Found",
+                    "I could not find that tournament. Pick one from "
+                    "the suggestions.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        if label is not None:
+            member = interaction.user
+
+            if not (
+                isinstance(member, discord.Member)
+                and member.guild_permissions.administrator
+            ):
+                await interaction.followup.send(
+                    embed=EmbedFactory.error(
+                        "Missing Permission",
+                        "Only administrators can label a pool.",
+                    ),
+                    ephemeral=True,
+                )
+                return
+
+            pool_stats.set_label(
+                row["id"], None if label.strip() == "-" else label
+            )
+
+        pool = await asyncio.to_thread(pool_stats.tournament_pool, row["id"])
+
+        if not pool.maps:
+            await interaction.followup.send(
+                embed=EmbedFactory.warning(
+                    "No Pool Stored",
+                    f"**{row['name']}** has no mappool yet. Run "
+                    "`/tournament import` again with its sheet: the "
+                    "Mappool tab is read from there.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        stages = pool.stages
+        first = stages[0] if len(stages) > 1 else None
+        titles = await map_titles(pool_stats.listed_ids(pool, first))
+        await interaction.followup.send(
+            embed=pool_stats.pool_embed(row["name"], pool, first, titles),
+            view=PoolView(row["name"], pool)
+            if len(stages) > 1
+            else discord.utils.MISSING,
+        )
+
+    @tournament_pool.autocomplete("tournament")
     @tournament_wiki.autocomplete("tournament")
     @wiki_edit.autocomplete("tournament")
     async def wiki_autocomplete(

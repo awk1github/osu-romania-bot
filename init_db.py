@@ -299,6 +299,13 @@ CREATE TABLE IF NOT EXISTS tournament_pool_maps (
     PRIMARY KEY (tournament_id, stage, beatmap_id)
 );
 
+-- A name for a stored pool, e.g. 'Week 12' for weekly pools.
+CREATE TABLE IF NOT EXISTS tournament_pool_info (
+    tournament_id INTEGER PRIMARY KEY
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    label TEXT
+);
+
 CREATE TABLE IF NOT EXISTS tournament_match_scores (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     match_id INTEGER NOT NULL
