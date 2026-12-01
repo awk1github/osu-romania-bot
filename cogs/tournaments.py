@@ -2430,7 +2430,7 @@ class Tournaments(commands.Cog):
             cards=[
                 *(
                     [card]
-                    if (card := tlive.next_matches_card(guild_id))
+                    if (card := tlive.next_matches_card(guild_id, None, bracket))
                     else []
                 ),
                 *scene_stats.hub_cards(guild_id, summary),

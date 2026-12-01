@@ -841,7 +841,9 @@ class HubPageButton(
             ]
         elif self.page == "schedule":
             embeds = [
-                await asyncio.to_thread(tlive.upcoming_embed, guild_id)
+                await asyncio.to_thread(
+                    tlive.upcoming_embed, guild_id, None, self.bracket
+                )
             ]
         elif self.page == "players":
             embeds = await asyncio.to_thread(

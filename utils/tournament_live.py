@@ -721,16 +721,20 @@ def next_matches(
     guild_id: int,
     now: datetime | None = None,
     limit: int = 12,
+    bracket: str | None = None,
 ) -> list:
     """Upcoming matches of the open and running tournaments, soonest
-    first, each with its tournament's name."""
+    first, each with its tournament's name. A digit `bracket` keeps the
+    tournaments whose rank range reaches it (like the hub's list); the
+    Scene hub, or no bracket, keeps all."""
 
     now = now or datetime.utcnow()
 
     with db.connect() as conn:
         rows = conn.execute(
             """
-            SELECT s.*, t.name AS tournament
+            SELECT s.*, t.name AS tournament,
+                   t.rank_min AS rank_min, t.rank_max AS rank_max
             FROM tournament_schedule s
             JOIN tournaments t ON t.id = s.tournament_id
             WHERE t.guild_id = ?
@@ -746,6 +750,12 @@ def next_matches(
         row for row in rows
         if datetime.fromisoformat(row["when_utc"])
         + timedelta(hours=2 if row["has_time"] else 24) >= now
+        and (
+            bracket in (None, db.SCENE)
+            or bracket in db.brackets_for_range(
+                row["rank_min"], row["rank_max"]
+            )
+        )
     ]
 
     return upcoming[:limit]
@@ -877,10 +887,11 @@ def _fit(lines: list[str], limit: int = 1000) -> str:
 def next_matches_card(
     guild_id: int,
     now: datetime | None = None,
+    bracket: str | None = None,
 ) -> tuple[str, str, bool] | None:
     """A block for the hub: the next few matches and their tournaments."""
 
-    rows = next_matches(guild_id, now, HUB_LINES)
+    rows = next_matches(guild_id, now, HUB_LINES, bracket)
 
     if not rows:
         return None
@@ -895,10 +906,12 @@ def next_matches_card(
 def upcoming_embed(
     guild_id: int,
     now: datetime | None = None,
+    bracket: str | None = None,
 ) -> discord.Embed:
-    """The hub's Schedule page: upcoming matches of all tournaments."""
+    """The hub's Schedule page: upcoming matches of the tournaments
+    the hub covers."""
 
-    rows = next_matches(guild_id, now, 40)
+    rows = next_matches(guild_id, now, 40, bracket)
     embed = discord.Embed(
         title="🗓️ Upcoming matches",
         color=discord.Color.blue(),
