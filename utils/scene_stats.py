@@ -240,7 +240,7 @@ def overview_embed(data: Overview) -> discord.Embed:
     if data.ignored:
         note += (
             f" · {data.ignored:,} scores ignored "
-            "(not NoFail + ScoreV2)"
+            "(not NoFail + ScoreV2, or outside the mappool)"
         )
 
     embed.set_footer(text=note)

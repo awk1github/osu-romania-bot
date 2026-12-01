@@ -287,6 +287,18 @@ CREATE TABLE IF NOT EXISTS tournament_match_games (
     PRIMARY KEY (match_id, game_id)
 );
 
+-- The maps of a tournament's mappool, read from the Mappool tab of its
+-- sheet. Scores on other maps of a match (warmups) are not counted.
+-- stage is '' when the sheet does not say.
+CREATE TABLE IF NOT EXISTS tournament_pool_maps (
+    tournament_id INTEGER NOT NULL
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    stage TEXT NOT NULL DEFAULT '',
+    beatmap_id INTEGER NOT NULL,
+    slot TEXT,
+    PRIMARY KEY (tournament_id, stage, beatmap_id)
+);
+
 CREATE TABLE IF NOT EXISTS tournament_match_scores (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     match_id INTEGER NOT NULL

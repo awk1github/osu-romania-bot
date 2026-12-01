@@ -206,17 +206,23 @@ def tier_starts(
 # VALID SCORES
 # --------------------------------------------------
 
-# Tournament standard: NoFail and ScoreV2 on. ScoreV2 scores stay
+# Tournament standard: NoFail and ScoreV2 on, only maps of the pool. ScoreV2 scores stay
 # around one million; HDHRDT together reach about 1.26 million (a bit
 # more with spin bonus), so anything above 1.3 million was set under
 # another scoring and would wreck the ratings.
 MAX_VALID_SCORE = 1_300_000
 
 
+# A pool smaller than this is taken as a misread tab, not a real pool.
+MIN_POOL_SIZE = 8
+
+
 def valid_sql(conn, alias: str = "s") -> str:
     """
     An SQL condition keeping only valid scores of the given alias.
 
+    Valid means NoFail on, a sane score, and, when the tournament has
+    a stored mappool, a map of that pool in a match (not a warmup).
     V2 is only required once the stored data shows it at all (when no
     score carries the V2 mod, the API simply does not report it and
     requiring it would throw everything away).
@@ -232,6 +238,26 @@ def valid_sql(conn, alias: str = "s") -> str:
         "WHERE mods LIKE '%V2%' LIMIT 1"
     ).fetchone():
         parts.append(f"{alias}.mods LIKE '%V2%'")
+
+    if conn.execute(
+        "SELECT 1 FROM tournament_pool_maps LIMIT 1"
+    ).fetchone():
+        parts.append(
+            f"""NOT EXISTS (
+                SELECT 1 FROM tournament_matches mm
+                WHERE mm.id = {alias}.match_id AND mm.kind = 'match'
+                  AND (
+                      SELECT COUNT(DISTINCT pp.beatmap_id)
+                      FROM tournament_pool_maps pp
+                      WHERE pp.tournament_id = mm.tournament_id
+                  ) >= {MIN_POOL_SIZE}
+                  AND NOT EXISTS (
+                      SELECT 1 FROM tournament_pool_maps pp
+                      WHERE pp.tournament_id = mm.tournament_id
+                        AND pp.beatmap_id = {alias}.beatmap_id
+                  )
+            )"""
+        )
 
     return "(" + " AND ".join(parts) + ")"
 

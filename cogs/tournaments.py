@@ -25,6 +25,7 @@ from utils import tournament_stats as stats
 from utils import tournament_wiki as wiki_data
 from utils import scene_stats
 from utils import tournament_hub as hub
+from utils import tournament_pool as pools
 from utils import tournament_skill as skill
 from utils import tournament_submit as submit
 from utils import tournament_social as social
@@ -1802,7 +1803,8 @@ class SkillView(discord.ui.View):
             + ".\n\n"
             "**Valid scores only**\n"
             "Only scores set with NoFail and ScoreV2 count, as in "
-            "tournaments. Anything else, or an impossible score, is "
+            "tournaments. Anything else, an impossible score, or a "
+            "map outside the tournament's mappool (a warmup) is "
             "ignored everywhere.\n\n"
             "**Your numbers**\n"
             f"Rating {skill.rating_text(self.rating)} ± {info.margin}: the "
@@ -3609,6 +3611,16 @@ class Tournaments(commands.Cog):
                 group_stage,
             )
 
+            pool_size = 0
+
+            if scan.pools:
+                pool_size = pools.store_pool(
+                    tournament_id,
+                    pools.pool_for_division(scan.pools, division),
+                )
+
+            stats["pool"] = pool_size
+
             with db.connect() as connection:
                 winner, runner_up = wiki_data.final_result(
                     connection,
@@ -3660,6 +3672,19 @@ class Tournaments(commands.Cog):
             f"**{skipped}**",
             f"• Players found in the team list: **{len(scan.roster)}**",
             f"• Listed for a match without playing: **{listed_total}**",
+            (
+                "• Mappool: "
+                + ", ".join(
+                    f"**{item[3]['pool']}** maps for {item[0]}"
+                    for item in results
+                    if item[3].get("pool")
+                )
+                + " (scores on other maps of a match, like warmups, "
+                "are not counted)"
+                if any(item[3].get("pool") for item in results)
+                else "• Mappool: no Mappool tab with beatmap links found, "
+                "so warmups cannot be told apart."
+            ),
         ]
 
         if failed:
@@ -3984,6 +4009,7 @@ class Tournaments(commands.Cog):
         empty_notes: list[str] = []
         failed: list[str] = []
         matches = maps = 0
+        field_note = ""
 
         for index, row in enumerate(rows, start=1):
             try:
@@ -4003,6 +4029,10 @@ class Tournaments(commands.Cog):
                 continue
 
             await client.fill_matches(detail)
+
+            if not field_note:
+                field_note = otr.game_fields(detail)
+
             romanian = {
                 int(value)
                 for value in (row["players"] or "").split(",")
@@ -4053,6 +4083,9 @@ class Tournaments(commands.Cog):
                 f"• ⚠️ Could not fetch **{len(failed)}**: "
                 + ", ".join(failed[:8])
             )
+
+        if field_note:
+            lines.append(f"• o!TR map {field_note}"[:900])
 
         if added:
             lines.append("")

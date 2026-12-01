@@ -192,8 +192,87 @@ class SheetLink:
     score2: int | None = None
 
 
+POOL_TAB = re.compile(r"map\s*-?\s*pool|\bpool\b", re.IGNORECASE)
+_BEATMAP_URL = re.compile(
+    r"osu\.ppy\.sh/(?:beatmapsets/\d+#(?P<mode>[a-z]+)/|beatmaps/|b/)"
+    r"(?P<id>\d+)",
+    re.IGNORECASE,
+)
+_SLOT = re.compile(
+    r"^(nm|hd|hr|dt|fm|tb|ez|ht|fl|cm|rc|ln|sv|tiebreaker)\s*-?\s*(\d+)?$",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class PoolMap:
+    """One map of a tournament's mappool tab."""
+
+    stage: str  # '' when the tab does not say
+    slot: str | None  # 'NM1', 'HD2', 'TB'...
+    beatmap_id: int
+    division: str | None = None
+
+
+def scan_pools(tabs: Iterable[tuple[str, list[Row]]]) -> list[PoolMap]:
+    """
+    The maps listed on the mappool tab(s): every osu! beatmap link of
+    those tabs, with the slot label of its row (NM1, HD2...) and the
+    stage heading above it (or the one in the tab's name).
+    """
+
+    pools: list[PoolMap] = []
+    seen: set[tuple[str | None, str, int]] = set()
+
+    for tab, rows in tabs:
+        if not POOL_TAB.search(tab):
+            continue
+
+        division = division_of_tab(tab)
+        named = normalize_stage(tab)
+        stage = named[0] if named else ""
+
+        for row in rows:
+            slot = None
+            ids: list[int] = []
+
+            for cell in row:
+                text = _visible(cell)
+
+                if text and len(text) <= 30:
+                    if _SLOT.match(text.strip()):
+                        if slot is None:
+                            slot = re.sub(
+                                r"[\s-]", "", text.strip()
+                            ).upper()
+                    else:
+                        heading = normalize_stage(text)
+
+                        if heading:
+                            stage = heading[0]
+
+                for part in cell:
+                    for found in _BEATMAP_URL.finditer(part or ""):
+                        mode = (found.group("mode") or "osu").lower()
+
+                        if mode == "osu":
+                            ids.append(int(found.group("id")))
+
+            for beatmap_id in dict.fromkeys(ids):
+                key = (division, stage, beatmap_id)
+
+                if key not in seen:
+                    seen.add(key)
+                    pools.append(
+                        PoolMap(stage, slot, beatmap_id, division)
+                    )
+
+    return pools
+
+
 @dataclass(slots=True)
 class SheetScan:
+    pools: list[PoolMap] = field(default_factory=list)
     links: list[SheetLink] = field(default_factory=list)
     # osu id -> (username, team) for known players found in the
     # sheet's team list.
@@ -409,6 +488,7 @@ def scan_sheet(
     tabs = [(tab, rows) for tab, rows in tabs]
 
     scan = SheetScan()
+    scan.pools = scan_pools(tabs)
     seen: set[int] = set()
 
     # ---- 1. links, stages and rows ----------------------------------

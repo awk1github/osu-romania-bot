@@ -234,6 +234,45 @@ def describe(detail: dict[str, Any]) -> str:
     )
 
 
+def game_fields(detail: dict[str, Any]) -> str:
+    """
+    The fields o!TR gives a game and how often the flag-like ones
+    (warmup, verification, rejection) take each value: shows whether
+    o!TR marks warmups, without guessing field names.
+    """
+
+    from collections import Counter
+
+    keys: set[str] = set()
+    tallies: dict[str, Counter] = {}
+
+    for match in detail.get("matches") or []:
+        for game in match.get("games") or []:
+            keys |= set(game)
+
+            for key, value in game.items():
+                lowered = key.lower()
+
+                if any(
+                    word in lowered
+                    for word in ("warm", "verif", "reject", "pool")
+                ) and not isinstance(value, (dict, list)):
+                    tallies.setdefault(key, Counter())[str(value)] += 1
+
+    if not keys:
+        return ""
+
+    text = "fields: " + ", ".join(sorted(keys)[:30])
+
+    for key, counter in sorted(tallies.items()):
+        values = ", ".join(
+            f"{value}×{count}" for value, count in counter.most_common(6)
+        )
+        text += f" · {key}: {values}"
+
+    return text
+
+
 # --------------------------------------------------
 # DISCOVERY
 # --------------------------------------------------
