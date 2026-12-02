@@ -1,64 +1,32 @@
 """
-Read-only JSON routes for the website (see web/ and utils/web_data.py).
+JSON routes for the website (see web/ and utils/web_data.py).
 
-Everything is public information. Results are calculated in a worker
-thread and cached for a short time, so a busy website cannot slow the
-bot's Discord commands down.
+Reading is public information. Results are calculated in a worker thread
+and cached for a short time, so a busy website cannot slow the bot's
+Discord commands down. Changes (utils/web_admin.py) need a login.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
+import logging
 import os
-import time
 from typing import Any, Awaitable, Callable
 
 from aiohttp import web
 
 from utils import circuit
 from utils import scene_stats
-from utils import web_data
+from utils import web_admin, web_auth, web_data, web_server_info
+from utils.web_cache import CACHE_SECONDS, cache, slow
 
-CACHE_SECONDS = int(os.getenv("WEB_CACHE_SECONDS", "60"))
+log = logging.getLogger(__name__)
+
 ALLOW_ORIGIN = os.getenv("WEB_ALLOW_ORIGIN", "*")
 
-
-class Cache:
-    """Keeps one value per key for a short time; one calculation at a time."""
-
-    def __init__(self, seconds: int) -> None:
-        self.seconds = seconds
-        self.values: dict[str, tuple[float, Any]] = {}
-        self.locks: dict[str, asyncio.Lock] = {}
-
-    async def get(self, key: str, build: Callable[[], Awaitable[Any]]) -> Any:
-        hit = self.values.get(key)
-
-        if hit and time.monotonic() - hit[0] < self.seconds:
-            return hit[1]
-
-        lock = self.locks.setdefault(key, asyncio.Lock())
-
-        async with lock:
-            hit = self.values.get(key)
-
-            if hit and time.monotonic() - hit[0] < self.seconds:
-                return hit[1]
-
-            value = await build()
-
-            if len(self.values) >= 2000:  # ids come from the visitor: keep it bounded
-                self.values.clear()
-                self.locks.clear()
-
-            self.values[key] = (time.monotonic(), value)
-
-            return value
-
-
-cache = Cache(CACHE_SECONDS)
-# The skill fit is heavy: keep its results longer.
-slow = Cache(max(CACHE_SECONDS, 300))
+# How often the heavy results are rebuilt in the background.
+REFRESH_SECONDS = 600
 
 
 def guild_id() -> int:
@@ -76,27 +44,65 @@ def reply(payload: Any, status: int = 200) -> web.Response:
     )
 
 
-async def _circuit() -> circuit.Circuit:
-    async def build() -> circuit.Circuit:
-        ranks = await asyncio.to_thread(scene_stats.known_ranks)
+def api(handler: Callable[[web.Request], Awaitable[web.Response]]):
+    """A failing route answers with JSON and leaves a traceback in the log."""
 
-        return await asyncio.to_thread(
-            circuit.compute, guild_id(), None, None, ranks
-        )
+    @functools.wraps(handler)
+    async def wrapped(request: web.Request) -> web.Response:
+        try:
+            return await handler(request)
+        except web.HTTPException:
+            raise
+        except Exception as error:
+            log.exception("website route %s failed", request.path)
 
-    return await cache.get("circuit", build)
+            return web.json_response(
+                {"error": "server error", "detail": f"{type(error).__name__}: {error}"[:300]},
+                status=500,
+                headers={"Access-Control-Allow-Origin": ALLOW_ORIGIN},
+            )
+
+    return wrapped
 
 
-async def circuit_overview(request: web.Request) -> web.Response:
-    data = await _circuit()
-
-    return reply(web_data.circuit_overview(data))
-
-
-async def circuit_player(request: web.Request) -> web.Response:
+def _id(request: web.Request, key: str) -> int | None:
     try:
-        osu_id = int(request.match_info["osu_id"])
+        return int(request.match_info[key])
     except ValueError:
+        return None
+
+
+# ---------------------------------------------------------------- builders
+
+async def _circuit_build() -> circuit.Circuit:
+    ranks = await asyncio.to_thread(scene_stats.known_ranks)
+
+    return await asyncio.to_thread(circuit.compute, guild_id(), None, None, ranks)
+
+
+async def _circuit() -> circuit.Circuit:
+    return await slow.get("circuit", _circuit_build)
+
+
+async def _leaderboard() -> dict[str, Any]:
+    async def build() -> dict[str, Any]:
+        return await asyncio.to_thread(web_data.leaderboard)
+
+    return await slow.get("leaderboard", build)
+
+
+# ------------------------------------------------------------------ routes
+
+@api
+async def circuit_overview(request: web.Request) -> web.Response:
+    return reply(web_data.circuit_overview(await _circuit()))
+
+
+@api
+async def circuit_player(request: web.Request) -> web.Response:
+    osu_id = _id(request, "osu_id")
+
+    if osu_id is None:
         return reply({"error": "bad id"}, 400)
 
     payload = web_data.circuit_player(await _circuit(), osu_id)
@@ -107,10 +113,12 @@ async def circuit_player(request: web.Request) -> web.Response:
     return reply(payload)
 
 
+@api
 async def circuit_rules(request: web.Request) -> web.Response:
     return reply(web_data.circuit_rules(circuit.load_rules()))
 
 
+@api
 async def tournaments(request: web.Request) -> web.Response:
     async def build() -> dict[str, Any]:
         return await asyncio.to_thread(web_data.tournaments, guild_id())
@@ -118,20 +126,12 @@ async def tournaments(request: web.Request) -> web.Response:
     return reply(await cache.get("tournaments", build))
 
 
+@api
 async def leaderboard(request: web.Request) -> web.Response:
-    async def build() -> dict[str, Any]:
-        return await asyncio.to_thread(web_data.leaderboard)
-
-    return reply(await slow.get("leaderboard", build))
+    return reply(await _leaderboard())
 
 
-def _id(request: web.Request, key: str) -> int | None:
-    try:
-        return int(request.match_info[key])
-    except ValueError:
-        return None
-
-
+@api
 async def player(request: web.Request) -> web.Response:
     osu_id = _id(request, "osu_id")
 
@@ -149,6 +149,7 @@ async def player(request: web.Request) -> web.Response:
     return reply(payload)
 
 
+@api
 async def tournament(request: web.Request) -> web.Response:
     tid = _id(request, "tid")
 
@@ -166,6 +167,7 @@ async def tournament(request: web.Request) -> web.Response:
     return reply(payload)
 
 
+@api
 async def stats(request: web.Request) -> web.Response:
     async def build() -> dict[str, Any]:
         return await asyncio.to_thread(web_data.stats, guild_id())
@@ -173,7 +175,111 @@ async def stats(request: web.Request) -> web.Response:
     return reply(await cache.get("stats", build))
 
 
-def register(app: web.Application) -> None:
+@api
+async def news(request: web.Request) -> web.Response:
+    async def build() -> dict[str, Any]:
+        return await asyncio.to_thread(web_data.news, 30)
+
+    return reply(await cache.get("news", build))
+
+
+@api
+async def mappools(request: web.Request) -> web.Response:
+    async def build() -> dict[str, Any]:
+        return await asyncio.to_thread(web_data.mappool_index, guild_id())
+
+    return reply(await cache.get("mappools", build))
+
+
+async def _titles(beatmap_ids: list[int]) -> dict[int, str]:
+    from views.tournament import map_titles  # the bot's own cached lookup
+
+    return await map_titles(beatmap_ids)
+
+
+@api
+async def mappool(request: web.Request) -> web.Response:
+    tid = _id(request, "tid")
+
+    if tid is None:
+        return reply({"error": "bad id"}, 400)
+
+    async def build() -> dict[str, Any] | None:
+        data = await asyncio.to_thread(web_data.mappool, guild_id(), tid)
+
+        if data is None:
+            return None
+
+        try:
+            titles = await _titles([m["beatmap_id"] for m in data["maps"]])
+        except Exception:
+            log.warning("could not look up map titles", exc_info=True)
+            titles = {}
+
+        for item in data["maps"]:
+            item["title"] = titles.get(item["beatmap_id"])
+
+        return data
+
+    payload = await slow.get(f"mappool:{tid}", build)
+
+    if payload is None:
+        return reply({"error": "unknown mappool"}, 404)
+
+    return reply(payload)
+
+
+def _guild():
+    bot = web_auth.bot
+
+    return bot.get_guild(guild_id()) if bot else None
+
+
+@api
+async def server(request: web.Request) -> web.Response:
+    async def build() -> dict[str, Any]:
+        return await asyncio.to_thread(web_server_info.server, _guild())
+
+    return reply(await cache.get("server", build))
+
+
+@api
+async def staff(request: web.Request) -> web.Response:
+    async def build() -> dict[str, Any]:
+        return await asyncio.to_thread(web_server_info.staff, _guild())
+
+    return reply(await slow.get("staff", build))
+
+
+# ------------------------------------------------------------------ warm-up
+
+async def _refresh_forever() -> None:
+    """Build the heavy results early and keep them fresh, so a visitor never
+    waits for the skill fit."""
+
+    while True:
+        for name, build in (("leaderboard", _leaderboard), ("circuit", _circuit)):
+            try:
+                slow.values.pop(name, None)
+                await build()
+            except Exception:
+                log.exception("could not prepare %s for the website", name)
+
+        await asyncio.sleep(REFRESH_SECONDS)
+
+
+async def _start(app: web.Application) -> None:
+    app["web_warm"] = asyncio.create_task(_refresh_forever())
+
+
+async def _stop(app: web.Application) -> None:
+    app["web_warm"].cancel()
+
+
+def register(app: web.Application, bot: Any = None) -> None:
+    web_auth.register(app, bot)
+    web_admin.register(app)
+
     app.router.add_get("/api/v1/circuit", circuit_overview)
     app.router.add_get("/api/v1/circuit/rules", circuit_rules)
     app.router.add_get("/api/v1/circuit/player/{osu_id}", circuit_player)
@@ -182,3 +288,10 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/v1/player/{osu_id}", player)
     app.router.add_get("/api/v1/tournaments/{tid}", tournament)
     app.router.add_get("/api/v1/stats", stats)
+    app.router.add_get("/api/v1/news", news)
+    app.router.add_get("/api/v1/mappools", mappools)
+    app.router.add_get("/api/v1/mappools/{tid}", mappool)
+    app.router.add_get("/api/v1/server", server)
+    app.router.add_get("/api/v1/staff", staff)
+    app.on_startup.append(_start)
+    app.on_cleanup.append(_stop)

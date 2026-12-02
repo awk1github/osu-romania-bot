@@ -537,6 +537,26 @@ ON tournament_entries (osu_id);
 CREATE INDEX IF NOT EXISTS idx_tournament_match_players_osu_id
 ON tournament_match_players (osu_id);
 
+-- The website: news posts written by staff, and message counts per day
+-- and channel (counts only, never message content) for the server stats.
+CREATE TABLE IF NOT EXISTS site_news (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    author_id INTEGER NOT NULL,
+    author_name TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS message_stats (
+    day TEXT NOT NULL,
+    channel_id INTEGER NOT NULL,
+    messages INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, channel_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_tournament_match_scores_osu_id
 ON tournament_match_scores (osu_id);
 """

@@ -431,11 +431,117 @@ def stats(guild_id: int) -> dict[str, Any]:
             )
         ]
 
+    with db.connect() as conn:
+        recent = [
+            {
+                "tournament_id": r["tid"], "tournament": r["tname"], "stage": r["stage"],
+                "team_a": r["team_a"], "team_b": r["team_b"], "points_a": r["points_a"],
+                "points_b": r["points_b"], "played_at": r["played_at"], "url": match_url(r["mp_id"]),
+            }
+            for r in conn.execute(
+                """
+                SELECT m.mp_id, m.stage, m.team_a, m.team_b, m.points_a, m.points_b, m.played_at,
+                       t.id AS tid, t.name AS tname
+                FROM tournament_matches m JOIN tournaments t ON t.id = m.tournament_id
+                WHERE t.guild_id = ? AND t.status != 'cancelled' AND m.kind = 'match'
+                  AND m.team_a IS NOT NULL AND m.team_b IS NOT NULL AND m.played_at IS NOT NULL
+                ORDER BY m.played_at DESC LIMIT 8
+                """,
+                (guild_id,),
+            )
+        ]
+
     return {
         "totals": totals,
+        "recent_matches": recent,
         "by_year": by_year,
         "by_format": by_format,
         "most_active": active,
         "most_titles": podiums,
+        "generated_at": _stamp(),
+    }
+
+
+# -------------------------------------------------------------------- news
+
+def news(limit: int = 20) -> dict[str, Any]:
+    with db.connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, title, body, pinned, author_name, created_at, updated_at
+            FROM site_news ORDER BY pinned DESC, created_at DESC, id DESC LIMIT ?
+            """,
+            (max(1, min(limit, 100)),),
+        ).fetchall()
+
+    return {
+        "news": [
+            {
+                "id": r["id"], "title": r["title"], "body": r["body"], "pinned": bool(r["pinned"]),
+                "author": r["author_name"], "created_at": r["created_at"], "updated_at": r["updated_at"],
+            }
+            for r in rows
+        ],
+        "generated_at": _stamp(),
+    }
+
+
+# ---------------------------------------------------------------- mappools
+
+def mappool_index(guild_id: int) -> dict[str, Any]:
+    with db.connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT t.id, t.name, t.format, COALESCE(t.start_date, t.registration_deadline) AS date,
+                   COUNT(p.beatmap_id) AS maps, COUNT(DISTINCT p.stage) AS stages, i.label
+            FROM tournament_pool_maps p
+            JOIN tournaments t ON t.id = p.tournament_id
+            LEFT JOIN tournament_pool_info i ON i.tournament_id = t.id
+            WHERE t.guild_id = ? AND t.status != 'cancelled'
+            GROUP BY t.id ORDER BY date DESC, t.id DESC
+            """,
+            (guild_id,),
+        ).fetchall()
+
+    return {
+        "pools": [
+            {"id": r["id"], "name": r["name"], "format": r["format"], "date": r["date"],
+             "maps": r["maps"], "stages": r["stages"], "label": r["label"]}
+            for r in rows
+        ],
+        "generated_at": _stamp(),
+    }
+
+
+def mappool(guild_id: int, tournament_id: int) -> dict[str, Any] | None:
+    with db.connect() as conn:
+        t = conn.execute(
+            "SELECT id, name, format, COALESCE(start_date, registration_deadline) AS date, forum_url "
+            "FROM tournaments WHERE id = ? AND guild_id = ? AND status != 'cancelled'",
+            (tournament_id, guild_id),
+        ).fetchone()
+
+        if t is None:
+            return None
+
+        label = conn.execute(
+            "SELECT label FROM tournament_pool_info WHERE tournament_id = ?", (tournament_id,)
+        ).fetchone()
+        maps = conn.execute(
+            "SELECT stage, beatmap_id, slot FROM tournament_pool_maps WHERE tournament_id = ? ORDER BY rowid",
+            (tournament_id,),
+        ).fetchall()
+
+    if not maps:
+        return None
+
+    return {
+        "id": t["id"], "name": t["name"], "format": t["format"], "date": t["date"],
+        "forum_url": t["forum_url"], "label": label["label"] if label else None,
+        "maps": [
+            {"stage": m["stage"], "beatmap_id": m["beatmap_id"], "slot": m["slot"],
+             "url": f"https://osu.ppy.sh/beatmaps/{m['beatmap_id']}"}
+            for m in maps
+        ],
         "generated_at": _stamp(),
     }

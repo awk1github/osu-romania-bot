@@ -53,7 +53,7 @@ class OAuthServer:
 
         app.router.add_get("/", cls.health_check)
         app.router.add_get("/osu/callback", cls.osu_callback)
-        web_api.register(app)
+        web_api.register(app, bot)
 
         cls.runner = web.AppRunner(app)
         await cls.runner.setup()
