@@ -57,13 +57,17 @@ DEFAULT_RULES: dict[str, Any] = {
         "activity_month": 2,
         "round": {"winner": 8, "final": 5, "semifinal": 3, "quarterfinal": 2},
         "mvp_match": 1,
-        "mvp_stage": 2,
-        "mvp_tournament": 3,
+        "mvp_stage": 3,
+        "mvp_tournament": 5,
         "mvp_match_min_maps": 3,
         "mvp_stage_min_maps": 3,
         "mvp_tournament_min_maps": 6,
         "clean_sweep": 1,
         "clean_sweep_min_maps": 2,
+        # Qualifier seed bonus: [highest seed, points], best first. Only
+        # when the qualifiers had at least `seed_min_players` players.
+        "seed": [[4, 2], [8, 1]],
+        "seed_min_players": 16,
         "top_score": 1,
         "milestones": {"5": 1, "10": 2, "20": 3},
         # Staff: the first role of a tournament is worth `role`, every
@@ -107,6 +111,7 @@ def load_rules() -> dict[str, Any]:
 RULE_LABELS = {
     "played": "Played",
     "qualified": "Qualified",
+    "seed": "Qualifier seed",
     "first_tournament": "First tournament",
     "new_format": "New format",
     "activity_month": "Active month",
@@ -412,6 +417,11 @@ def compute(
         played: dict[tuple[int, int], dict] = {}
 
         for row in score_rows:
+            # Playing a qualifier lobby is not playing a match: only
+            # matches of the main stages count.
+            if row["kind"] != "match" or row["stage"] == QUALIFIERS:
+                continue
+
             info = played.setdefault(
                 (row["tournament_id"], row["osu_id"]),
                 {"first": row["played_at"], "mp": row["mp_id"], "months": set()},
@@ -479,6 +489,28 @@ def compute(
             if provisional:
                 missing.append((tid, row["name"], "qualifier size"))
 
+            seeds = {
+                r["osu_id"]: r["seed"]
+                for r in conn.execute(
+                    "SELECT osu_id, seed FROM circuit_seeds WHERE tournament_id = ?",
+                    (tid,),
+                )
+            }
+
+            if not entrants or entrants >= pts["seed_min_players"]:
+                for osu_id, seed in seeds.items():
+                    for highest, bonus in pts["seed"]:
+                        if seed <= highest:
+                            add(
+                                osu_id,
+                                "seed",
+                                bonus,
+                                tid,
+                                detail=f"Qualifier seed #{seed}",
+                                when=date_of(tid),
+                            )
+                            break
+
             for osu_id, source in reached.items():
                 add(
                     osu_id,
@@ -499,7 +531,8 @@ def compute(
             SELECT s.osu_id, m.tournament_id, MIN(m.played_at) AS first
             FROM tournament_match_scores s
             JOIN tournament_matches m ON m.id = s.match_id
-            WHERE m.played_at IS NOT NULL
+            WHERE m.played_at IS NOT NULL AND m.kind = 'match'
+              AND COALESCE(m.stage, '') != 'Qualifiers'
             GROUP BY s.osu_id, m.tournament_id
             """
         ):
@@ -1068,10 +1101,14 @@ def rules_text(rules: dict[str, Any]) -> str:
         [
             f"**{season['name']}** · {season['start']} to {season['end']}",
             "",
-            f"**Played** +{points_text(p['played'])}",
+            f"**Played** +{points_text(p['played'])} (a match of the main "
+            "stages; qualifier lobbies alone do not count)",
             f"**Qualified** +{q['over_half']} (over 50% advance), "
             f"+{q['quarter_to_half']} (25-50%), +{q['under_quarter']} "
             "(under 25%); nothing when everyone advances",
+            "**Qualifier seed** "
+            + ", ".join(f"top {h} +{b}" for h, b in p["seed"])
+            + f" (qualifiers of at least {p['seed_min_players']} players)",
             f"**First tournament ever** +{p['first_tournament']}",
             f"**New format** +{p['new_format']} (each of 1v1, 2v2, 3v3, 4v4+, once)",
             f"**Active month** +{p['activity_month']} per month",

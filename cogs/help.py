@@ -192,7 +192,8 @@ PAGES: dict[str, tuple[str, str, str, list[tuple[str, str]]]] = {
                 "yourself points)\n"
                 "`/circuit tournament` — Counts or not, multiplier, "
                 "qualifier size\n"
-                "`/circuit round` — Set the round a player reached"
+                "`/circuit round` — Set the round a player reached\n"
+                "`/circuit seed` — Enter a qualifier seed (top 8 earn points)"
             )),
             ("Administrator", (
                 "`/circuit adjust` — Points by hand (with a reason)\n"

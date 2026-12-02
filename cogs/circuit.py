@@ -536,6 +536,52 @@ class Circuit(commands.Cog):
             ephemeral=True,
         )
 
+    @group.command(name="seed", description="Enter a player's qualifier seed.")
+    @app_commands.describe(
+        tournament="Tournament.", seed="Their seed (1 = best).",
+        member="Discord member (linked account).", osu_name="Or an osu! username.",
+    )
+    async def seed(
+        self,
+        interaction: discord.Interaction,
+        tournament: int,
+        seed: app_commands.Range[int, 1, 5000],
+        member: discord.Member | None = None,
+        osu_name: str | None = None,
+    ) -> None:
+        row = await self.can_edit(interaction, tournament)
+
+        if row is None:
+            return
+
+        found = find_player(member, osu_name)
+
+        if found is None:
+            await not_found(interaction, "that player")
+            return
+
+        osu_id, name = found
+
+        with db.connect() as conn:
+            conn.execute(
+                "INSERT INTO circuit_seeds (tournament_id, osu_id, seed) "
+                "VALUES (?, ?, ?) ON CONFLICT(tournament_id, osu_id) "
+                "DO UPDATE SET seed = excluded.seed",
+                (tournament, osu_id, seed),
+            )
+            conn.commit()
+
+        await interaction.response.send_message(
+            embed=EmbedFactory.success(
+                "Seed Saved", f"**{name}** was seed **#{seed}** in **{row['name']}**."
+            ),
+            ephemeral=True,
+        )
+
+    @seed.autocomplete("tournament")
+    async def _seed_ac(self, interaction, current):
+        return await self.tournament_autocomplete(interaction, current)
+
     @round_set.autocomplete("tournament")
     async def _round_ac(self, interaction, current):
         return await self.tournament_autocomplete(interaction, current)

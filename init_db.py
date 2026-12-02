@@ -355,6 +355,14 @@ CREATE TABLE IF NOT EXISTS circuit_adjustments (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS circuit_seeds (
+    tournament_id INTEGER NOT NULL
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    osu_id INTEGER NOT NULL,
+    seed INTEGER NOT NULL,
+    PRIMARY KEY (tournament_id, osu_id)
+);
+
 CREATE TABLE IF NOT EXISTS circuit_rounds (
     tournament_id INTEGER NOT NULL
         REFERENCES tournaments (id) ON DELETE CASCADE,
