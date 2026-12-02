@@ -1,14 +1,15 @@
-/* osu!Romania: neutral, quiet interface; the Romanian colours appear only as a thin stripe and small accents. */
-@font-face { font-family: "Fira Sans"; src: url("fonts/FiraSans-Regular.woff") format("woff"); font-weight: 400; font-display: swap; }
-@font-face { font-family: "Fira Sans"; src: url("fonts/FiraSans-Medium.woff") format("woff"); font-weight: 500; font-display: swap; }
-@font-face { font-family: "Fira Sans"; src: url("fonts/FiraSans-SemiBold.woff") format("woff"); font-weight: 600; font-display: swap; }
+/* osu!Romania: neutral, quiet interface; the Romanian colours appear only as small accents. */
+@font-face { font-family: "DM Sans"; src: url("fonts/DMSans-Regular.woff") format("woff"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "DM Sans"; src: url("fonts/DMSans-Medium.woff") format("woff"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "DM Sans"; src: url("fonts/DMSans-SemiBold.woff") format("woff"); font-weight: 600; font-display: swap; }
+@font-face { font-family: "DM Sans"; src: url("fonts/DMSans-Bold.woff") format("woff"); font-weight: 700; font-display: swap; }
 
 :root {
   --bg: #0d0d10; --head: #111114; --panel: #141418; --panel-2: #1b1b21; --line: #26262d;
   --text: #ececf1; --muted: #9b9ba8; --link: #8fa8ff; --cobalt: #4f6df0;
   --safran: #f2c94c; --on-safran: #0d0d10; --rosu: #e0424f; --warn: #f2c94c;
-  --serif: "Fira Sans", system-ui, sans-serif;
-  --sans: "Fira Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --serif: "DM Sans", system-ui, sans-serif;
+  --sans: "DM Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color-scheme: dark;
 }
 :root[data-theme="light"] {
@@ -26,14 +27,12 @@
 html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0; background: var(--bg); color: var(--text);
-  font: 400 16px/1.55 var(--sans); font-feature-settings: "tnum" 1, "kern" 1;
+  font: 400 16px/1.6 var(--sans); font-feature-settings: "kern" 1; -webkit-font-smoothing: antialiased;
 }
 a { color: inherit; }
 :focus-visible { outline: 2px solid var(--safran); outline-offset: 2px; border-radius: 4px; }
 .wrap { max-width: 1000px; margin: 0 auto; padding: 0 20px; }
 
-/* the flag, as a thin stripe above everything */
-.band { height: 3px; background: linear-gradient(90deg, #002B7F 0 33.33%, #FCD116 33.33% 66.66%, #CE1126 66.66%); }
 
 header.site { background: var(--head); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
 header.site .wrap { display: flex; align-items: center; gap: 28px; height: 60px; }
@@ -54,7 +53,7 @@ button.theme {
 button.theme:hover { color: var(--text); border-color: var(--muted); }
 
 main { padding: 40px 0 72px; }
-h1 { font: 400 clamp(40px, 7.2vw, 68px)/1 var(--serif); letter-spacing: -.5px; margin: 0; }
+h1 { font: 400 clamp(40px, 7.2vw, 68px)/1 var(--serif);  margin: 0; }
 h2 { font: 400 24px/1.2 var(--serif); margin: 44px 0 14px; }
 .sub { color: var(--muted); margin: 12px 0 0; max-width: 46ch; }
 .muted { color: var(--muted); }
@@ -168,7 +167,7 @@ footer .wrap { display: flex; justify-content: space-between; gap: 8px 24px; fle
 /* ---- calm overrides: plain sans, flat bars, no ornaments ---- */
 .brand { font: 600 18px/1 var(--sans); gap: 10px; }
 .brand img { width: 32px; height: 32px; border-radius: 50%; }
-h1 { font: 600 clamp(28px, 4.6vw, 38px)/1.15 var(--sans); letter-spacing: -.3px; }
+h1 { font: 600 clamp(28px, 4.6vw, 38px)/1.15 var(--sans);  }
 h2 { font: 600 19px/1.3 var(--sans); margin: 36px 0 12px; }
 main { padding: 34px 0 64px; }
 .top { margin-bottom: 26px; }
@@ -402,3 +401,86 @@ header.site .wrap { gap: 14px; }
 nav a { padding: 0 11px; }
 nav a.big { padding: 0 13px; }
 .moremenu .morebtn { padding: 0 11px; }
+
+/* ====================== v3: news, circuit spotlight, notes, circuit page ====================== */
+h2.bar { border-left: 4px solid var(--safran); padding-left: 12px; margin-bottom: 4px; }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.chip { font-size: 12.5px; font-weight: 600; padding: 3px 10px; border-radius: 999px; background: var(--panel-2); color: var(--muted); }
+.chip.hot { background: color-mix(in srgb, var(--safran) 20%, transparent); color: var(--safran); }
+:root[data-theme="light"] .chip.hot { color: #7a5a00; }
+.feat-post { display: block; text-decoration: none; padding: 26px 28px; margin-top: 14px; transition: border-color .15s; }
+.feat-post:hover, .mini-post:hover { border-color: var(--cobalt); }
+.feat-post h3 { font: 600 clamp(22px, 3.4vw, 30px)/1.25 var(--sans); color: var(--text); margin: 14px 0 10px; }
+.feat-post p { color: var(--muted); max-width: 70ch; margin: 0 0 14px; white-space: pre-line; }
+.readmore { color: var(--link); font-weight: 600; }
+.mini-posts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+.mini-post { display: grid; gap: 10px; align-content: space-between; padding: 16px 20px; text-decoration: none; transition: border-color .15s; }
+.mini-post b { font-weight: 600; font-size: 16.5px; line-height: 1.35; }
+@media (max-width: 640px) { .mini-posts { grid-template-columns: 1fr; } }
+.post.hit { border-color: var(--safran); }
+
+/* the circuit: set apart from the rest */
+.spotlight { padding: 40px 0 44px; margin: 34px 0 10px; background: linear-gradient(180deg, color-mix(in srgb, var(--cobalt) 10%, var(--bg)), var(--bg) 140%); border-block: 1px solid var(--line); }
+.spotlight h3 { margin: 30px 0 12px; }
+.spotlight .banner-actions { margin-top: 24px; }
+.sp-head { display: flex; justify-content: space-between; align-items: center; gap: 28px; flex-wrap: wrap; }
+.sp-title { max-width: 460px; }
+.sp-title h2 { margin: 12px 0 6px; font-size: 28px; }
+.sp-title p { margin: 0; }
+.flagbar { display: inline-flex; height: 6px; width: 54px; border-radius: 3px; overflow: hidden; }
+.flagbar i { flex: 1; } .flagbar i:nth-child(1) { background: #002B7F; } .flagbar i:nth-child(2) { background: #FCD116; } .flagbar i:nth-child(3) { background: #CE1126; }
+.countdown { text-align: center; }
+.cd-label { font-size: 14.5px; color: var(--muted); margin-bottom: 10px; }
+.cd-row { display: flex; gap: 10px; justify-content: center; }
+.cd { min-width: 76px; padding: 12px 8px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; display: grid; gap: 2px; }
+.cd b { font: 600 34px/1.1 var(--sans); font-variant-numeric: tabular-nums; }
+.cd span { font-size: 12.5px; color: var(--muted); }
+.cd-day { display: flex; gap: 8px; align-items: baseline; justify-content: center; }
+.cd-day b { font: 600 56px/1 var(--sans); } .cd-day span { color: var(--muted); font-size: 20px; }
+@media (max-width: 520px) { .cd { min-width: 62px; } .cd b { font-size: 27px; } .cd-row { gap: 7px; } }
+.timeline { margin-top: 26px; }
+.tl-track { position: relative; display: flex; height: 12px; background: var(--panel-2); border-radius: 6px; overflow: hidden; }
+.tl-fill { position: absolute; inset: 0 auto 0 0; background: var(--safran); }
+.tl-seg { position: relative; z-index: 1; border-right: 2px solid var(--bg); } .tl-seg:last-child { border-right: 0; }
+.tl-labels { display: flex; margin-top: 6px; font-size: 13px; color: var(--muted); }
+.tl-labels span { text-align: center; }
+.mini-r { padding: 3px 8px; border-radius: 5px; background: linear-gradient(90deg, color-mix(in srgb, var(--cobalt) 24%, transparent) var(--w, 0%), transparent var(--w, 0%)); }
+.minis { gap: 14px; }
+
+/* the community notes: uneven on purpose, nothing to click */
+.notes { display: grid; grid-template-columns: repeat(12, 1fr); gap: 14px; margin-top: 14px; }
+.note { display: grid; gap: 6px; align-content: start; padding: 20px 22px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.note b { font: 600 18px var(--sans); }
+.note span { color: var(--muted); font-size: 15px; max-width: 46ch; }
+.n1 { grid-column: span 7; } .n2 { grid-column: span 5; background: var(--panel-2); }
+.n3 { grid-column: span 5; background: var(--panel-2); } .n4 { grid-column: span 3; } .n5 { grid-column: span 4; }
+.n1, .n4 { border-left: 3px solid var(--cobalt); } .n3 { border-left: 3px solid var(--safran); } .n5 { border-left: 3px solid var(--rosu); }
+@media (max-width: 760px) { .notes { grid-template-columns: 1fr; } .note { grid-column: auto !important; } }
+
+/* circuit page */
+.subnav { display: flex; justify-content: center; gap: 10px; margin: 6px auto 34px; flex-wrap: wrap; }
+.subnav a { text-decoration: none; padding: 13px 34px; font-size: 17px; font-weight: 600; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); min-width: 150px; text-align: center; }
+.subnav a:hover { color: var(--text); border-color: var(--muted); }
+.subnav a[aria-current="page"] { background: var(--cobalt); border-color: var(--cobalt); color: #fff; }
+.hub-title { text-align: center; font-size: clamp(38px, 6vw, 56px); margin: 0 0 24px; }
+.hub-cd { max-width: 640px; margin: 0 auto 46px; }
+.post-layout { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 44px; align-items: start; }
+@media (max-width: 900px) { .post-layout { grid-template-columns: 1fr; } .facts { order: -1; } }
+.article { max-width: 760px; }
+.art-sec { margin-bottom: 14px; scroll-margin-top: 80px; }
+.art-sec h2 { margin-top: 34px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.art-sec p { max-width: 68ch; }
+.facts { position: sticky; top: 84px; padding: 18px 20px; }
+.facts h3 { margin: 0 0 12px; }
+.facts dl { margin: 0; display: grid; gap: 12px; }
+.facts dt { font-size: 13.5px; color: var(--muted); } .facts dd { margin: 2px 0 0; font-weight: 600; }
+.side-links { display: flex; gap: 8px; margin-top: 18px; flex-wrap: wrap; }
+table.points td:first-child { max-width: 520px; }
+table.points tr.grp th { text-align: left; background: var(--panel-2); font-size: 14px; padding: 8px 14px; }
+.cal-row { display: flex; gap: 16px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.cal-row:last-child { border-bottom: 0; }
+.cal-date { width: 52px; text-align: center; flex: none; display: grid; line-height: 1.1; }
+.cal-date b { font: 600 22px var(--sans); } .cal-date span { font-size: 13px; color: var(--muted); }
+.small { font-size: 13.5px; }
+.article .minis { grid-template-columns: repeat(2, 1fr); }
+table.points td.num { min-width: 110px; white-space: nowrap; }

@@ -7,7 +7,7 @@ const authReady = fetch(`${API}/auth/me`, { credentials: "same-origin" })
 
 // which menu entry is lit on which page
 const ACTIVE = {
-  home: "home", news: "home", circuit: "circuit", standings: "circuit", rules: "circuit",
+  home: "home", news: "news", circuit: "circuit", standings: "circuit", rules: "circuit",
   leaderboard: "leaderboard", player: "leaderboard", tournaments: "tournaments", tournament: "tournaments",
   mappools: "mappools", mappool: "mappools", stats: "stats", docs: "more", about: "more",
 };
@@ -32,6 +32,7 @@ function buildHeader() {
   const nav = h("nav", {},
     link("home", "index.html", [icon(HOME_ICON), T.nav_home], "big"),
     link("circuit", "circuit.html", T.nav_circuit, "big"),
+    link("news", "news.html", T.nav_news, "big"),
     h("span", { class: "sep", "aria-hidden": "true" }),
     link("leaderboard", "leaderboard.html", T.nav_leaderboard),
     link("tournaments", "tournaments.html", T.nav_tournaments),

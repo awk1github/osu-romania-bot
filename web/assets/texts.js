@@ -215,3 +215,85 @@ const DOCS = {
 };
 Object.assign(TEXT.en, EXTRA.en);
 Object.assign(TEXT.ro, EXTRA.ro);
+
+// ---- additions: home news, countdown, circuit page ("forum post" style) ----
+Object.assign(TEXT.en, { latest: "Latest", read_post: "Read post", manage_posts: "Manage posts", circuit_more: "About the circuit", hub_overview: "Overview", ago_today: "today", cal_h: "Calendar", mini_tag: "Mini cup", facts_h: "At a glance" });
+Object.assign(TEXT.ro, { latest: "Nou", read_post: "Citește", manage_posts: "Gestionează postările", circuit_more: "Despre circuit", hub_overview: "Prezentare", ago_today: "azi", cal_h: "Calendar", mini_tag: "Mini cup", facts_h: "Pe scurt" });
+
+const CD = {
+  en: { d: "days", h: "hours", m: "minutes", s: "seconds", starts: (n) => `${n} starts in`, live: (n, t) => `Day ${n} of ${t}`, left: (n) => `${n} days left`, ended: (n) => `${n} has ended` },
+  ro: { d: "zile", h: "ore", m: "minute", s: "secunde", starts: (n) => `${n} începe în`, live: (n, t) => `Ziua ${n} din ${t}`, left: (n) => `${n} zile rămase`, ended: (n) => `${n} s-a încheiat` },
+};
+
+const CIRCUIT = {
+  en: {
+    why: ["Why the Circuit exists", [
+      "Romania used to be one of the strongest osu! scenes in Europe, and we want it to be one again. The Circuit exists to promote competitive play: more tournaments, more players trying them, and more reasons to come back for the next one.",
+      "Every tournament is now part of one story. A player who joins a mini cup, a 4-digit tournament and a big event in the same season earns points from all of them and climbs the same table. The goal is a community built around tournaments, and a new generation of Romanian players who can compete abroad.",
+    ]],
+    how: ["How it works", [
+      "Season 1 runs from 1 January to 30 June 2027. Players are split into four rank ranges by their osu! rank, and each range has its own table: 1–999, 1,000–9,999, 10,000–99,999 and 100,000+.",
+      "Points are collected automatically from the Romanian tournaments the bot has stored: for playing, qualifying, going deep in the bracket, MVP performances, milestones, and for working as staff, mapper or host. Every value is in the table below.",
+      "When the season ends, the top 4 of each range (16 players in total) play a single-elimination bracket stage for the prizes: two semifinals and a final. Each range has its own bracket, so you only face players of your own level. Prizes are announced by the staff before the finals.",
+    ]],
+    points: ["Points", "Every way to earn points, with its current value."],
+    elig: ["Who can take part", [
+      "Your osu! rank at the start of the season places you in a range. It stays locked for the whole season, even if your rank changes.",
+      "You must not be banned from osu! tournaments, and a ban must not have been lifted recently.",
+      "There is no sign-up: points are counted automatically from the tournaments the bot stores.",
+      "The staff decide borderline cases.",
+    ]],
+    cal: ["Calendar", "Upcoming and running tournaments. The list updates by itself when a tournament is added or changes status.", "Nothing is scheduled yet. New tournaments appear here as soon as they are added."],
+    mini: ["Mini cups", "Mini cups are small, quick tournaments between the big ones. They show up in the calendar with a Mini cup tag and, like every tournament, can earn Circuit points; the staff set how much they are worth."],
+    facts: [["Season", (s) => s], ["Dates", (s, d) => d], ["Rank ranges", () => "4"], ["Finals", () => "Top 4 of each range (16 players)"], ["Prizes", () => "Announced before the finals"], ["Sign-up", () => "None, automatic"]],
+  },
+  ro: {
+    why: ["De ce există Circuitul", [
+      "România a fost una dintre cele mai puternice scene de osu! din Europa și vrem să fie din nou. Circuitul există ca să încurajeze jocul competitiv: mai multe turnee, mai mulți jucători care se înscriu și mai multe motive să revii la următorul.",
+      "Toate turneele fac acum parte din aceeași poveste. Un jucător care participă la un mini cup, la un turneu de 4 cifre și la un eveniment mare în același sezon strânge puncte din toate și urcă în același clasament. Scopul este o comunitate construită în jurul turneelor și o nouă generație de jucători români care pot concura în afară.",
+    ]],
+    how: ["Cum funcționează", [
+      "Sezonul 1 durează de la 1 ianuarie până la 30 iunie 2027. Jucătorii sunt împărțiți în patru intervale după rankul osu!, iar fiecare interval are propriul clasament: 1–999, 1.000–9.999, 10.000–99.999 și 100.000+.",
+      "Punctele se adună automat din turneele românești salvate de bot: pentru participare, calificare, cât de departe ajungi în bracket, performanțe de MVP, borne, dar și pentru munca de staff, mapper sau gazdă. Toate valorile sunt în tabelul de mai jos.",
+      "La finalul sezonului, primii 4 din fiecare interval (16 jucători în total) joacă o fază eliminatorie pentru premii: două semifinale și o finală. Fiecare interval are propriul bracket, deci joci doar cu jucători de nivelul tău. Premiile sunt anunțate de staff înainte de finale.",
+    ]],
+    points: ["Puncte", "Toate felurile de a câștiga puncte, cu valoarea lor actuală."],
+    elig: ["Cine poate participa", [
+      "Rankul tău osu! de la începutul sezonului te pune într-un interval. Rămâne blocat tot sezonul, chiar dacă rankul se schimbă.",
+      "Nu trebuie să fii banat de la turnee osu!, iar un ban nu trebuie să fi fost ridicat recent.",
+      "Nu există înscriere: punctele se numără automat din turneele salvate de bot.",
+      "Cazurile la limită sunt decise de staff.",
+    ]],
+    cal: ["Calendar", "Turneele care urmează și cele în desfășurare. Lista se actualizează singură când un turneu este adăugat sau își schimbă starea.", "Nu este nimic programat încă. Turneele noi apar aici imediat ce sunt adăugate."],
+    mini: ["Mini cup-uri", "Mini cup-urile sunt turnee mici și rapide între cele mari. Apar în calendar cu eticheta Mini cup și, ca orice turneu, pot aduce puncte în Circuit; staff-ul stabilește cât valorează."],
+    facts: [["Sezon", (s) => s], ["Perioadă", (s, d) => d], ["Intervale de rank", () => "4"], ["Finale", () => "Primii 4 din fiecare interval (16 jucători)"], ["Premii", () => "Anunțate înainte de finale"], ["Înscriere", () => "Nu e nevoie, automat"]],
+  },
+};
+
+// labels of the points table: [group, label, value] rows are built from the rules the bot sends
+const PT = {
+  en: {
+    head: ["What", "Points"],
+    g_play: "Taking part", g_place: "Placement (only the furthest round counts)", g_perf: "Performance", g_staff: "Behind the scenes",
+    played: "Played a match of the main stages (qualifier lobbies alone do not count)",
+    qualified: "Qualified for the main stage", qual: "(over half advance / 25–50% / under 25%; nothing if everyone advances)",
+    first: "First tournament ever", format: "New format, once each: 1v1, 2v2, 3v3, 4v4+", month: "Each month with at least one tournament played", milestone: (m) => `Milestones: ${m}`, tournaments: "tournaments",
+    winner: "Winner", final: "Final", semifinal: "Semifinal", quarterfinal: "Quarterfinal",
+    mvp_match: (n) => `MVP of a match (at least ${n} maps, by match cost)`, mvp_stage: (n) => `MVP of a stage (at least ${n} maps)`, mvp_tournament: (n) => `MVP of the tournament (at least ${n} maps)`,
+    sweep: (n) => `Clean sweep: a match won without losing a map (at least ${n} maps)`, top_score: "Top score of a stage", seed: (min) => `Qualifier seed (qualifiers of at least ${min} players)`, seed_row: (n) => `Top ${n}`,
+    role: "Staff role (referee, mappooler, caster, streamer, playtester): first role in a tournament", role_more: "Each further role of the same person is worth half of the one before",
+    mapper: "Mapper: a map in the pool", host: "Host",
+  },
+  ro: {
+    head: ["Ce", "Puncte"],
+    g_play: "Participare", g_place: "Clasare (contează doar cea mai îndepărtată rundă)", g_perf: "Performanță", g_staff: "În spatele scenei",
+    played: "Ai jucat un meci din fazele principale (lobby-urile de calificare singure nu contează)",
+    qualified: "Calificare în faza principală", qual: "(avansează peste jumătate / 25–50% / sub 25%; nimic dacă avansează toți)",
+    first: "Primul turneu din viață", format: "Format nou, o dată fiecare: 1v1, 2v2, 3v3, 4v4+", month: "Fiecare lună cu cel puțin un turneu jucat", milestone: (m) => `Borne: ${m}`, tournaments: "turnee",
+    winner: "Câștigător", final: "Finală", semifinal: "Semifinală", quarterfinal: "Sferturi",
+    mvp_match: (n) => `MVP al unui meci (minimum ${n} hărți, după match cost)`, mvp_stage: (n) => `MVP al unei etape (minimum ${n} hărți)`, mvp_tournament: (n) => `MVP al turneului (minimum ${n} hărți)`,
+    sweep: (n) => `Clean sweep: meci câștigat fără nicio hartă pierdută (minimum ${n} hărți)`, top_score: "Cel mai mare scor al unei etape", seed: (min) => `Seed în calificări (calificări cu cel puțin ${min} jucători)`, seed_row: (n) => `Primii ${n}`,
+    role: "Rol de staff (arbitru, mappooler, comentator, streamer, playtester): primul rol într-un turneu", role_more: "Fiecare rol în plus al aceleiași persoane valorează jumătate din cel dinainte",
+    mapper: "Mapper: o hartă în pool", host: "Gazdă",
+  },
+};

@@ -66,5 +66,5 @@ buttons. An empty address hides that button.
 ## Design notes
 
 - Neutral, quiet interface (dark and light). The Romanian identity is only the club logo and a thin tricolour stripe above the header.
-- Font: Fira Sans, self-hosted as subset WOFF files in `assets/fonts/` (SIL OFL, licence text next to them), so the site loads nothing from third parties.
+- Font: DM Sans, self-hosted as subset WOFF files in `assets/fonts/` (SIL OFL, licence text next to them), so the site loads nothing from third parties.
 - Language: Romanian for Romanian browsers, English otherwise; the RO/EN button remembers the choice. Every string lives in `TEXT` in `assets/core.js` and `assets/texts.js`; the per-event sentences the bot sends in English are translated by `detail()` in `core.js`, so if you change a `detail=` text in `utils/circuit.py`, update `detail()` too.
