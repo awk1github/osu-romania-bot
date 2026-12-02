@@ -52,6 +52,6 @@ shows the table.
 
 ## Design notes
 
-- Identity: Brâncuși's Endless Column (the rhombus mark, and the rhombi on the top-4 places) and the cross-stitch band of Romanian folk embroidery along the top. Colours come from the flag (cobalt, saffron, red).
-- Fonts (Young Serif, Fira Sans) are self-hosted as subset WOFF files in `assets/fonts/`, so the site loads nothing from third parties. Both are SIL OFL; the licence texts sit next to the files.
-- Language: Romanian by default for Romanian browsers, English otherwise; the RO/EN button remembers the choice. All strings live in `TEXT` in `assets/app.js`.
+- Neutral, quiet interface (dark and light). The Romanian identity is only the club logo and a thin tricolour stripe above the header.
+- Font: Fira Sans, self-hosted as subset WOFF files in `assets/fonts/` (SIL OFL, licence text next to them), so the site loads nothing from third parties.
+- Language: Romanian for Romanian browsers, English otherwise; the RO/EN button remembers the choice. Every string lives in `TEXT` in `assets/app.js`; the per-event sentences the bot sends in English are translated by `detail()` in the same file, so if you change a `detail=` text in `utils/circuit.py`, update `detail()` too.

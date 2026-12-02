@@ -23,7 +23,7 @@ document.documentElement.lang = LANG;
       ? document.documentElement.dataset.theme === "dark"
       : matchMedia("(prefers-color-scheme: dark)").matches);
     const b = document.createElement("button");
-    b.className = "theme"; b.type = "button"; b.setAttribute("aria-label", "Switch between dark and light");
+    b.className = "theme"; b.type = "button"; b.setAttribute("aria-label", LANG === "ro" ? "Comută între modul întunecat și luminos" : "Switch between dark and light");
     const paint = () => { b.textContent = dark() ? "☀" : "☾"; };
     b.onclick = () => {
       const next = dark() ? "light" : "dark";
@@ -36,6 +36,7 @@ document.documentElement.lang = LANG;
     lang.className = "theme lang"; lang.type = "button";
     lang.textContent = LANG === "ro" ? "EN" : "RO";
     lang.setAttribute("aria-label", LANG === "ro" ? "Switch to English" : "Treci pe română");
+    lang.title = lang.getAttribute("aria-label");
     lang.onclick = () => {
       try { localStorage.setItem("osuro-lang", LANG === "ro" ? "en" : "ro"); } catch {}
       location.reload();
@@ -60,6 +61,7 @@ const enDays = (n) => (n === 1 ? "1 day" : `${n} days`);
 
 const TEXT = {
   en: {
+    nav_circuit: "Standings", nav_rules: "Rules", nav_tournaments: "Tournaments",
     loading: "Loading…",
     sub_circuit: "Circuit standings of the Romanian osu! scene.",
     sub_rules: "How points are earned in the circuit.",
@@ -131,6 +133,7 @@ const TEXT = {
     labels: {},
   },
   ro: {
+    nav_circuit: "Clasament", nav_rules: "Regulament", nav_tournaments: "Turnee",
     loading: "Se încarcă…",
     sub_circuit: "Clasamentul circuitului scenei osu! din România.",
     sub_rules: "Cum se câștigă puncte în circuit.",
@@ -212,6 +215,42 @@ const T = TEXT[LANG];
 const ruleLabel = (rule, fallback) => T.labels[rule] || fallback || rule;
 const MONTHS = LANG === "ro" ? RO_MONTHS : EN_MONTHS;
 
+
+// Texts of single events come from the bot in English; Romanian visitors get them translated here.
+const RO_MONTH_FULL = ["ianuarie", "februarie", "martie", "aprilie", "mai", "iunie", "iulie", "august", "septembrie", "octombrie", "noiembrie", "decembrie"];
+const RO_STAGES = {
+  "Qualifiers": "Calificări", "Round of 128": "Runda de 128", "Round of 64": "Runda de 64", "Round of 32": "Runda de 32",
+  "Round of 16": "Optimi", "Quarterfinals": "Sferturi", "Semifinals": "Semifinale", "Finals": "Finala",
+  "Grand Finals": "Marea finală", "Losers Finals": "Finala perdanților", "match": "meci",
+};
+const stageName = (x) => (LANG === "ro" ? RO_STAGES[x] || x : x);
+const RO_ROLES = { "Referee": "Referee", "Mappooler": "Mappooler", "Caster": "Caster", "Streamer": "Streamer", "Playtester": "Playtester" };
+function detail(text) {
+  if (LANG !== "ro" || !text) return text;
+  let m;
+  if (text === "Played") return "Participare";
+  if (text === "Hosted the tournament") return "A organizat turneul";
+  if (text === "First tournament in the stored history") return "Primul turneu din istoricul stocat";
+  if (text === "Adjustment") return "Ajustare";
+  if ((m = text.match(/^Qualifier seed #(\d+)$/))) return `Seed #${m[1]} la calificări`;
+  if ((m = text.match(/^Qualified: (\d+) slots for (\d+) players \((\d+%)\)$/))) return `Calificat: ${m[1]} locuri pentru ${m[2]} jucători (${m[3]})`;
+  if ((m = text.match(/^Qualified: everyone advanced \((\d+) of (\d+)\)$/))) return `Calificat: au avansat toți (${m[1]} din ${m[2]})`;
+  if (text === "Qualified: qualifier size not entered yet") return "Calificat: numărul de jucători din calificări nu e introdus încă";
+  if ((m = text.match(/^First (.+) tournament of the season$/))) return `Primul turneu ${m[1]} al sezonului`;
+  if ((m = text.match(/^Played in (\d{4})-(\d{2})$/))) return `Meci jucat în ${RO_MONTH_FULL[Number(m[2]) - 1]} ${m[1]}`;
+  if ((m = text.match(/^(\d+) tournaments this season$/))) return `${m[1]} turnee în acest sezon`;
+  if ((m = text.match(/^Reached: (\w+)( \(entered by staff\))?$/))) return `Runda atinsă: ${T.round_words[m[1]] || m[1]}${m[2] ? " (introdus de staff)" : ""}`;
+  if ((m = text.match(/^Match cost ([\d.]+) \((.+)\)$/))) return `Match cost ${m[1]} (${stageName(m[2])})`;
+  if ((m = text.match(/^Tournament MVP: zsum ([\d.]+) over (\d+) maps$/))) return `MVP turneu: zsum ${m[1]} pe ${m[2]} hărți`;
+  if ((m = text.match(/^(.+) MVP: zsum ([\d.]+) over (\d+) maps$/))) return `MVP ${stageName(m[1])}: zsum ${m[2]} pe ${m[3]} hărți`;
+  if ((m = text.match(/^([\d,]+) was the best score of (.+)$/))) return `${m[1]} a fost cel mai bun scor din ${stageName(m[2])}`;
+  if ((m = text.match(/^Won (\d+)-0 \((.+)\)$/))) return `Câștigat cu ${m[1]}-0 (${stageName(m[2])})`;
+  if ((m = text.match(/^Mapped a pool map \(beatmap (\d+)\)$/))) return `Hartă din pool (beatmap ${m[1]})`;
+  if ((m = text.match(/^(\w+)( \(role (\d+) of (\d+), reduced\))?$/)) && RO_ROLES[m[1]]) return RO_ROLES[m[1]] + (m[2] ? ` (rolul ${m[3]} din ${m[4]}, redus)` : "");
+  return text;
+}
+
+document.title = page === "player" ? document.title : `${T['nav_' + page] || ''} · osu!Romania`;
 // fill the fixed texts of the page (the page titles stay Romanian on purpose)
 document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = T[el.dataset.i18n] ?? el.textContent; });
 
@@ -377,7 +416,7 @@ async function playerPage() {
     events.map((e) => {
       const url = safeUrl(e.match_url);
       return h("div", { class: "ev" },
-        h("div", {}, h("div", { class: "rule", text: ruleLabel(e.rule, e.label) }), h("div", { class: "detail", text: e.detail }),
+        h("div", {}, h("div", { class: "rule", text: ruleLabel(e.rule, e.label) }), h("div", { class: "detail", text: detail(e.detail) }),
           e.provisional ? h("div", { class: "prov", text: T.provisional }) : null),
         h("div", { class: "side" }, h("div", { class: "p", text: (e.points > 0 ? "+" : "") + fmt(e.points) }),
           url ? h("a", { class: "match", href: url, target: "_blank", rel: "noopener" }, T.match, external()) : null));

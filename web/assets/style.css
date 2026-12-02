@@ -1,38 +1,24 @@
-/* osu!Romania: Brâncuși's Endless Column (the rhombus) and the cross-stitch
-   of the Romanian blouse (the pixel band and the segmented bars). */
-@font-face { font-family: "Young Serif"; src: url("fonts/YoungSerif-Regular.woff") format("woff"); font-weight: 400; font-display: swap; }
+/* osu!Romania: neutral, quiet interface; the Romanian colours appear only as a thin stripe and small accents. */
 @font-face { font-family: "Fira Sans"; src: url("fonts/FiraSans-Regular.woff") format("woff"); font-weight: 400; font-display: swap; }
 @font-face { font-family: "Fira Sans"; src: url("fonts/FiraSans-Medium.woff") format("woff"); font-weight: 500; font-display: swap; }
 @font-face { font-family: "Fira Sans"; src: url("fonts/FiraSans-SemiBold.woff") format("woff"); font-weight: 600; font-display: swap; }
 
 :root {
-  --bg: #0a1330;
-  --head: #0d1838;
-  --panel: #111d47;
-  --panel-2: #172557;
-  --line: #243572;
-  --text: #eef0f8;
-  --muted: #9ba7d0;
-  --link: #8aa4ff;
-  --cobalt: #3e63f0;
-  --safran: #f5c838;
-  --on-safran: #0a1330;
-  --rosu: #d62839;
-  --warn: #f5c838;
-  --serif: "Young Serif", Georgia, "Times New Roman", serif;
+  --bg: #0d0d10; --head: #111114; --panel: #141418; --panel-2: #1b1b21; --line: #26262d;
+  --text: #ececf1; --muted: #9b9ba8; --link: #8fa8ff; --cobalt: #4f6df0;
+  --safran: #f2c94c; --on-safran: #0d0d10; --rosu: #e0424f; --warn: #f2c94c;
+  --serif: "Fira Sans", system-ui, sans-serif;
   --sans: "Fira Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color-scheme: dark;
 }
 :root[data-theme="light"] {
-  --bg: #f1f3fa; --head: #ffffff; --panel: #ffffff; --panel-2: #eaeef9; --line: #d6dcef;
-  --text: #0d1737; --muted: #56628a; --link: #2547d0; --cobalt: #2547d0;
-  --warn: #8a6500; color-scheme: light;
+  --bg: #f6f6f8; --head: #ffffff; --panel: #ffffff; --panel-2: #f0f0f4; --line: #e2e2e9;
+  --text: #16161c; --muted: #61616f; --link: #2a46c8; --cobalt: #2a46c8; --warn: #8a6500; color-scheme: light;
 }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
-    --bg: #f1f3fa; --head: #ffffff; --panel: #ffffff; --panel-2: #eaeef9; --line: #d6dcef;
-    --text: #0d1737; --muted: #56628a; --link: #2547d0; --cobalt: #2547d0;
-    --warn: #8a6500; color-scheme: light;
+    --bg: #f6f6f8; --head: #ffffff; --panel: #ffffff; --panel-2: #f0f0f4; --line: #e2e2e9;
+    --text: #16161c; --muted: #61616f; --link: #2a46c8; --cobalt: #2a46c8; --warn: #8a6500; color-scheme: light;
   }
 }
 
@@ -46,8 +32,8 @@ a { color: inherit; }
 :focus-visible { outline: 2px solid var(--safran); outline-offset: 2px; border-radius: 4px; }
 .wrap { max-width: 1000px; margin: 0 auto; padding: 0 20px; }
 
-/* the cross-stitch band above everything */
-.band { height: 16px; background: #0a1330 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='16' shape-rendering='crispEdges'%3E%3Crect x='0' y='0' width='2' height='2' fill='%233E63F0'/%3E%3Crect x='0' y='14' width='2' height='2' fill='%233E63F0'/%3E%3Crect x='2' y='0' width='2' height='2' fill='%233E63F0'/%3E%3Crect x='2' y='14' width='2' height='2' fill='%233E63F0'/%3E%3Crect x='4' y='0' width='2' height='2' fill='%233E63F0'/%3E%3Crect x='4' y='14' width='2' height='2' fill='%233E63F0'/%3E%3Crect x='6' y='0' width='2' height='2' fill='%233E63F0'/%3E%3Crect x='6' y='14' width='2' height='2' fill='%233E63F0'/%3E%3Crect x='8' y='0' width='2' height='2' fill='%233E63F0'/%3E%3Crect x='8' y='14' width='2' height='2' fill='%233E63F0'/%3E%3Crect x='10' y='0' width='2' height='2' fill='%233E63F0'/%3E%3Crect x='10' y='14' width='2' height='2' fill='%233E63F0'/%3E%3Crect x='4' y='2' width='2' height='2' fill='%23D62839'/%3E%3Crect x='2' y='4' width='2' height='2' fill='%23D62839'/%3E%3Crect x='4' y='4' width='2' height='2' fill='%23F5C838'/%3E%3Crect x='6' y='4' width='2' height='2' fill='%23D62839'/%3E%3Crect x='0' y='6' width='2' height='2' fill='%23D62839'/%3E%3Crect x='2' y='6' width='2' height='2' fill='%23F5C838'/%3E%3Crect x='4' y='6' width='2' height='2' fill='%23F5C838'/%3E%3Crect x='6' y='6' width='2' height='2' fill='%23F5C838'/%3E%3Crect x='8' y='6' width='2' height='2' fill='%23D62839'/%3E%3Crect x='2' y='8' width='2' height='2' fill='%23D62839'/%3E%3Crect x='4' y='8' width='2' height='2' fill='%23F5C838'/%3E%3Crect x='6' y='8' width='2' height='2' fill='%23D62839'/%3E%3Crect x='4' y='10' width='2' height='2' fill='%23D62839'/%3E%3C/svg%3E") repeat-x left center; }
+/* the flag, as a thin stripe above everything */
+.band { height: 3px; background: linear-gradient(90deg, #002B7F 0 33.33%, #FCD116 33.33% 66.66%, #CE1126 66.66%); }
 
 header.site { background: var(--head); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
 header.site .wrap { display: flex; align-items: center; gap: 28px; height: 60px; }
@@ -179,3 +165,33 @@ footer .wrap { display: flex; justify-content: space-between; gap: 8px 24px; fle
   .who { gap: 14px; } .who .avatar { width: 64px; height: 64px; }
   .score > div { padding: 14px 16px; }
 }
+
+/* ---- calm overrides: plain sans, flat bars, no ornaments ---- */
+.brand { font: 600 18px/1 var(--sans); gap: 10px; }
+.brand img { width: 32px; height: 32px; border-radius: 50%; }
+h1 { font: 600 clamp(28px, 4.6vw, 38px)/1.15 var(--sans); letter-spacing: -.3px; }
+h2 { font: 600 19px/1.3 var(--sans); margin: 36px 0 12px; }
+main { padding: 34px 0 64px; }
+.top { margin-bottom: 26px; }
+.season b { font: 600 15px/1.3 var(--sans); }
+.stitch { height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
+.stitch > i { border-radius: 3px; background: var(--cobalt); }
+.season .stitch > i { background: var(--cobalt); }
+.panel, .season, .score { border-radius: 8px; }
+.tabs button[aria-selected="true"] { border-bottom-color: var(--cobalt); }
+nav a[aria-current="page"] { border-bottom-color: var(--cobalt); }
+.romb { display: inline; width: auto; height: auto; margin: 0; background: none; clip-path: none; color: var(--safran); font-weight: 600; font-size: 15px; }
+:root[data-theme="light"] .romb { color: var(--warn); }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .romb { color: var(--warn); } }
+.dash::before, .dash::after { height: 0; background: none; border-top: 1px dashed var(--muted); opacity: .45; }
+tr.cutoff td { font-size: 12.5px; }
+.score .big { font: 600 clamp(36px, 6vw, 48px)/1 var(--sans); }
+.score .v { font: 600 26px/1.1 var(--sans); }
+.group { font: 600 15px/1.3 var(--sans); border-left: 3px solid var(--cobalt); }
+.who .avatar { width: 80px; height: 80px; border-radius: 10px; }
+.who h1 { font-size: clamp(26px, 5vw, 36px); }
+.player img, .avatar { border-radius: 50%; }
+.who .avatar { border-radius: 12px; }
+.pill { border-radius: 6px; }
+button.theme { border-radius: 6px; }
+@media (max-width: 560px) { .brand span { display: none; } }
