@@ -4,6 +4,19 @@ Static pages (no build step) that show the circuit table, every player's
 points with match links, the rules and the tournament list. The data comes
 from the bot's read-only routes under `/api/v1/` (see `utils/web_api.py`).
 
+## Look at it on your computer first
+
+```
+python web/dev_server.py                          # made-up demo data
+python web/dev_server.py --api http://localhost:8085   # a bot running locally
+```
+
+Then open http://localhost:8000. It needs only Python, not the bot or a
+server. Edit the files in `web/` and reload the page to see changes (the
+preview never caches them). The demo data is invented (players,
+tournaments and matches) and only shows how a full season looks. The
+button in the top right switches between dark and light.
+
 ## Deploy (Coolify, nginx on the host)
 
 1. **Bot:** nothing new to deploy except this update. Make sure the bot's
@@ -33,5 +46,6 @@ shows the table.
 - `index.html`: circuit table with category tabs.
 - `player.html?id=<osu id>`: one player's points and ledger.
 - `rules.html`, `tournaments.html`.
+- `dev_server.py`: the local preview (not deployed).
 - `assets/app.js`: all the logic. Values from the API are inserted as text,
   never as HTML.

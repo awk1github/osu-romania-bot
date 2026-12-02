@@ -1,6 +1,30 @@
 // osu!Romania website: plain JavaScript, no build step.
 // Every value from the API is put into the page with textContent, never
 // as HTML, so a strange player name cannot inject anything.
+// Theme: follows the system until the visitor picks one with the button.
+(function theme() {
+  let saved = null;
+  try { saved = localStorage.getItem("osuro-theme"); } catch {}
+  if (saved === "dark" || saved === "light") document.documentElement.dataset.theme = saved;
+  window.addEventListener("DOMContentLoaded", () => {
+    const wrap = document.querySelector("header.site .wrap");
+    if (!wrap) return;
+    const dark = () => (document.documentElement.dataset.theme
+      ? document.documentElement.dataset.theme === "dark"
+      : matchMedia("(prefers-color-scheme: dark)").matches);
+    const b = document.createElement("button");
+    b.className = "theme"; b.type = "button"; b.setAttribute("aria-label", "Switch between dark and light");
+    const paint = () => { b.textContent = dark() ? "☀" : "☾"; };
+    b.onclick = () => {
+      const next = dark() ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      try { localStorage.setItem("osuro-theme", next); } catch {}
+      paint();
+    };
+    paint(); wrap.append(b);
+  });
+})();
+
 const API = window.OSURO_API || "/api/v1";
 const page = document.body.dataset.page;
 

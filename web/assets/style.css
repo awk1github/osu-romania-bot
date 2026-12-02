@@ -11,18 +11,16 @@
   --radius: 12px;
   color-scheme: dark;
 }
+:root[data-theme="light"] {
+  --bg: #f5f6f8; --panel: #ffffff; --panel-2: #f0f2f5; --line: #dde1e7;
+  --text: #1a2029; --muted: #667180; --accent: #d6264a; --accent-2: #b36b00;
+  --good: #12805a; color-scheme: light;
+}
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
-    --bg: #f5f6f8;
-    --panel: #ffffff;
-    --panel-2: #f0f2f5;
-    --line: #dde1e7;
-    --text: #1a2029;
-    --muted: #667180;
-    --accent: #d6264a;
-    --accent-2: #b36b00;
-    --good: #12805a;
-    color-scheme: light;
+    --bg: #f5f6f8; --panel: #ffffff; --panel-2: #f0f2f5; --line: #dde1e7;
+    --text: #1a2029; --muted: #667180; --accent: #d6264a; --accent-2: #b36b00;
+    --good: #12805a; color-scheme: light;
   }
 }
 * { box-sizing: border-box; }
@@ -47,6 +45,10 @@ nav a {
   white-space: nowrap; font-size: 15px;
 }
 nav a:hover { color: var(--text); background: var(--panel-2); }
+button.theme {
+  margin-left: auto; appearance: none; border: 1px solid var(--line); background: var(--panel-2);
+  color: var(--text); border-radius: 8px; width: 36px; height: 34px; font-size: 16px; cursor: pointer; flex: none;
+}
 nav a[aria-current="page"] { color: var(--text); background: var(--panel-2); }
 
 main { padding: 28px 0 56px; }
