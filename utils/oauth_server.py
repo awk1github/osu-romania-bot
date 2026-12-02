@@ -11,6 +11,7 @@ from aiohttp import web
 import discord
 from discord.ext import commands
 from utils.rank_roles import RankRoleService
+from utils import web_api
 
 load_dotenv()
 
@@ -52,6 +53,7 @@ class OAuthServer:
 
         app.router.add_get("/", cls.health_check)
         app.router.add_get("/osu/callback", cls.osu_callback)
+        web_api.register(app)
 
         cls.runner = web.AppRunner(app)
         await cls.runner.setup()
