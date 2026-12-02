@@ -43,9 +43,13 @@ shows the table.
 
 ## Files
 
-- `index.html`: circuit table with category tabs.
-- `player.html?id=<osu id>`: one player's points and ledger.
-- `rules.html`, `tournaments.html`.
+- `index.html`: home (numbers, top players, latest tournaments, season).
+- `leaderboard.html`: skill-rating leaderboard (search, tier filter, sortable).
+- `player.html?id=<osu id>`: profile: rating, best scores, tournaments, circuit points and ledger.
+- `tournaments.html` and `tournament.html?id=<id>`: all tournaments; one tournament with lineup, matches and links.
+- `circuit.html`, `rules.html`: circuit standings and rules.
+- `stats.html`: scene statistics.
+API routes added for these: `/api/v1/leaderboard`, `/player/{id}`, `/tournaments/{id}`, `/stats`.
 - `dev_server.py`: the local preview (not deployed).
 - `assets/app.js`: all the logic. Values from the API are inserted as text,
   never as HTML.

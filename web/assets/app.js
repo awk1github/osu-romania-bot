@@ -61,9 +61,42 @@ const enDays = (n) => (n === 1 ? "1 day" : `${n} days`);
 
 const TEXT = {
   en: {
-    nav_circuit: "Standings", nav_rules: "Rules", nav_tournaments: "Tournaments",
+    nav_circuit: "Circuit", nav_rules: "Rules", nav_tournaments: "Tournaments",
+    nav_home: "Home", nav_leaderboard: "Leaderboard", nav_stats: "Stats",
+    sub_home: "The Romanian osu! tournament scene: ratings, circuit and history.",
+    sub_leaderboard: "Romanian players ranked by tournament rating.",
+    sub_stats: "The Romanian tournament scene in numbers.",
+    t_tournaments: "Tournaments", t_matches: "Matches", t_maps: "Maps", t_players: "Players",
+    home_top: "Top players", home_latest: "Latest tournaments", all_leaderboard: "Full leaderboard",
+    all_tournaments: "All tournaments", view_standings: "Circuit standings", view_rules: "Circuit rules",
+    err_home: "Could not load the page right now. Try again in a minute.",
+    th_rating: "Rating", th_tier: "Tier", th_scores: "Scores", all_tiers: "All tiers",
+    search_players: "Find a player…", show_more: "Show more", players_count: (n) => `${n} players`,
+    lb_note: (n) => `Ratings are fitted from every valid score of the stored tournaments. Players need at least ${n} scores to be listed; "Unranked" means the rating is still provisional.`,
+    err_lb: "Could not load the leaderboard right now. Try again in a minute.",
+    th_team: "Team", th_result: "Result", th_stage: "Stage", th_players: "Players",
+    status: { finished: "Finished", ongoing: "Ongoing", registration: "Registration", cancelled: "Cancelled" },
+    f_winner: "Winner", f_runner_up: "Runner-up", f_host: "Host", f_field: "Field", f_matches: "Matches", f_maps: "Maps",
+    teams_n: (n, size) => (size > 1 ? `${n} teams` : `${n} players`),
+    forum_post: "Forum post", circuit_excl: "This tournament does not count for the circuit.",
+    other_divisions: "Other divisions", lineup: "Romanian players", match_list: "Matches", stages_h: "Stages",
+    n_matches: (n) => (n === 1 ? "1 match" : `${n} matches`), qualifier_lobby: "Qualifier lobby",
+    err_tournament: "Could not load this tournament right now.", no_tournament: "Tournament not found.",
+    res_winner: "Winner", res_second: "Runner-up",
+    skill_h: "Skill rating", rating_l: "rating", place_ro: (p, n) => `#${p} in Romania`,
+    above_pct: (x) => `Above ${x}% of rated players`, next_tier: (t, n) => `${n} to ${t}`,
+    margin_l: (m) => `±${m}`, provisional_rating: "Provisional rating: too few scores to be sure yet.",
+    scores_l: "scores", maps_l: "maps",
+    best_scores: "Best scores", th_map: "Map", th_mods: "Mods", th_score: "Score", th_above: "Above expected", th_place: "Place",
+    map_link: "beatmap", by_mod: "By mod", vs_expected: "vs. expected",
+    tournaments_h: "Tournaments", circuit_h: "Circuit", osu_profile: "osu! profile",
+    no_skill: "No rating yet: not enough stored scores.",
+    err_stats: "Could not load the statistics right now.",
+    st_by_year: "Tournaments per year", st_by_format: "By format", st_active: "Most tournaments played", st_titles: "Most tournament wins",
+    st_none: "Nothing here yet.", n_titles: (n) => (n === 1 ? "1 win" : `${n} wins`), n_tourn: (n) => (n === 1 ? "1 tournament" : `${n} tournaments`),
+    view_player: "Profile",
     loading: "Loading…",
-    sub_circuit: "Circuit standings of the Romanian osu! scene.",
+    sub_circuit: "Season standings of the Romanian osu! circuit.",
     sub_rules: "How points are earned in the circuit.",
     sub_tournaments: "Every tournament of the Romanian scene the bot has stored.",
     footer: "osu!Romania · a community project",
@@ -73,7 +106,7 @@ const TEXT = {
     err_tournaments: "Could not load the tournaments right now.",
     err_player: "Could not load this player right now.",
     no_player: "No player selected.",
-    player_404: "This player has no circuit points yet.",
+    player_404: "Player not found.",
     no_rank: "No rank known",
     search_player: "Find a player…",
     no_name: "Nobody matches that name.",
@@ -133,9 +166,42 @@ const TEXT = {
     labels: {},
   },
   ro: {
-    nav_circuit: "Clasament", nav_rules: "Regulament", nav_tournaments: "Turnee",
+    nav_circuit: "Circuit", nav_rules: "Regulament", nav_tournaments: "Turnee",
+    nav_home: "Acasă", nav_leaderboard: "Clasament", nav_stats: "Statistici",
+    sub_home: "Scena de turnee osu! din România: ratinguri, circuit și istoric.",
+    sub_leaderboard: "Jucătorii români, ordonați după ratingul de turnee.",
+    sub_stats: "Scena de turnee din România în cifre.",
+    t_tournaments: "Turnee", t_matches: "Meciuri", t_maps: "Hărți", t_players: "Jucători",
+    home_top: "Cei mai buni jucători", home_latest: "Ultimele turnee", all_leaderboard: "Clasamentul complet",
+    all_tournaments: "Toate turneele", view_standings: "Clasamentul circuitului", view_rules: "Regulamentul circuitului",
+    err_home: "Nu am putut încărca pagina acum. Încearcă din nou într-un minut.",
+    th_rating: "Rating", th_tier: "Nivel", th_scores: "Scoruri", all_tiers: "Toate nivelurile",
+    search_players: "Caută un jucător…", show_more: "Arată mai mulți", players_count: (n) => `${n} jucători`,
+    lb_note: (n) => `Ratingurile se calculează din toate scorurile valide ale turneelor stocate. Un jucător apare în clasament de la ${n} scoruri; „Unranked” înseamnă că ratingul este încă provizoriu.`,
+    err_lb: "Nu am putut încărca clasamentul acum. Încearcă din nou într-un minut.",
+    th_team: "Echipă", th_result: "Rezultat", th_stage: "Etapă", th_players: "Jucători",
+    status: { finished: "Încheiat", ongoing: "În desfășurare", registration: "Înscrieri", cancelled: "Anulat" },
+    f_winner: "Câștigător", f_runner_up: "Finalist", f_host: "Organizator", f_field: "Participanți", f_matches: "Meciuri", f_maps: "Hărți",
+    teams_n: (n, size) => (size > 1 ? `${n} echipe` : `${n} jucători`),
+    forum_post: "Anunț pe forum", circuit_excl: "Acest turneu nu contează pentru circuit.",
+    other_divisions: "Alte divizii", lineup: "Jucători români", match_list: "Meciuri", stages_h: "Etape",
+    n_matches: (n) => (n === 1 ? "un meci" : `${n} meciuri`), qualifier_lobby: "Lobby de calificare",
+    err_tournament: "Nu am putut încărca turneul acum.", no_tournament: "Turneul nu a fost găsit.",
+    res_winner: "Câștigător", res_second: "Locul 2",
+    skill_h: "Rating de skill", rating_l: "rating", place_ro: (p, n) => `#${p} în România`,
+    above_pct: (x) => `Peste ${x}% dintre jucătorii cu rating`, next_tier: (t, n) => `${n} până la ${t}`,
+    margin_l: (m) => `±${m}`, provisional_rating: "Rating provizoriu: prea puține scoruri ca să fim siguri.",
+    scores_l: "scoruri", maps_l: "hărți",
+    best_scores: "Cele mai bune scoruri", th_map: "Hartă", th_mods: "Mod-uri", th_score: "Scor", th_above: "Peste așteptări", th_place: "Loc",
+    map_link: "beatmap", by_mod: "După mod", vs_expected: "față de așteptări",
+    tournaments_h: "Turnee", circuit_h: "Circuit", osu_profile: "Profil osu!",
+    no_skill: "Încă fără rating: nu sunt destule scoruri stocate.",
+    err_stats: "Nu am putut încărca statisticile acum.",
+    st_by_year: "Turnee pe an", st_by_format: "După format", st_active: "Cele mai multe turnee jucate", st_titles: "Cele mai multe turnee câștigate",
+    st_none: "Încă nimic aici.", n_titles: (n) => (n === 1 ? "o victorie" : n < 20 ? `${n} victorii` : `${n} de victorii`), n_tourn: (n) => (n === 1 ? "un turneu" : n < 20 ? `${n} turnee` : `${n} de turnee`),
+    view_player: "Profil",
     loading: "Se încarcă…",
-    sub_circuit: "Clasamentul circuitului scenei osu! din România.",
+    sub_circuit: "Clasamentul sezonului circuitului osu! din România.",
     sub_rules: "Cum se câștigă puncte în circuit.",
     sub_tournaments: "Toate turneele scenei românești stocate de bot.",
     footer: "osu!Romania · un proiect al comunității",
@@ -145,7 +211,7 @@ const TEXT = {
     err_tournaments: "Nu am putut încărca turneele acum.",
     err_player: "Nu am putut încărca jucătorul acum.",
     no_player: "Niciun jucător ales.",
-    player_404: "Acest jucător nu are încă puncte în circuit.",
+    player_404: "Jucătorul nu a fost găsit.",
     no_rank: "Fără rang cunoscut",
     search_player: "Caută un jucător…",
     no_name: "Niciun jucător cu acest nume.",
@@ -250,7 +316,7 @@ function detail(text) {
   return text;
 }
 
-document.title = page === "player" ? document.title : `${T['nav_' + page] || ''} · osu!Romania`;
+document.title = `${T['nav_' + page] || T.nav_tournaments} · osu!Romania`;
 // fill the fixed texts of the page (the page titles stay Romanian on purpose)
 document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = T[el.dataset.i18n] ?? el.textContent; });
 
@@ -303,6 +369,10 @@ async function load(path) {
   return res.json();
 }
 
+function paint(el, ...nodes) {
+  el.replaceChildren(...nodes.flat().filter((x) => x !== null && x !== undefined && x !== false));
+}
+
 function fail(target, message) {
   target.replaceChildren(h("div", { class: "panel empty", text: message }));
 }
@@ -315,7 +385,7 @@ function footerStamp(iso) {
 // The season card: where we are in the season.
 function seasonCard(season) {
   const box = $("#season-card");
-  if (!box) return;
+  if (!box || !season) return;
   const DAY = 86400000;
   const start = Date.parse(season.start + "T00:00:00Z");
   const end = Date.parse(season.end + "T23:59:59Z");
@@ -353,7 +423,7 @@ async function circuitPage() {
   const tabs = h("div", { class: "tabs", role: "tablist" });
   const search = h("input", { type: "search", placeholder: T.search_player, "aria-label": T.search_player });
   const body = h("div");
-  root.replaceChildren(tabs, h("div", { class: "tools" }, search), body);
+  paint(root, tabs, h("div", { class: "tools" }, search), body);
 
   function row(p) {
     return h("tr", {},
@@ -380,7 +450,7 @@ async function circuitPage() {
         items.push(h("tr", { class: "cutoff" }, h("td", { colspan: 4 }, h("div", { class: "dash", text: T.cutoff }))));
       }
     });
-    body.replaceChildren(
+    paint(body, 
       h("div", { class: "panel scroll" }, h("table", {},
         h("thead", {}, h("tr", {}, h("th", { text: "#" }), h("th", { text: T.th_player }), h("th", { class: "num hide-sm", text: T.th_tournaments }), h("th", { class: "num", text: T.th_points }))),
         h("tbody", {}, items))),
@@ -390,27 +460,105 @@ async function circuitPage() {
   draw();
 }
 
-// -------------------------------------------------------------- player page
-async function playerPage() {
-  const root = $("#app");
-  const id = new URLSearchParams(location.search).get("id");
-  if (!id) return fail(root, T.no_player);
-  let d;
-  try { d = await load(`/circuit/player/${encodeURIComponent(id)}`); }
-  catch (e) { return fail(root, e.status === 404 ? T.player_404 : T.err_player); }
 
-  document.title = `${d.name} · osu!Romania`;
-  footerStamp(d.generated_at);
+// ------------------------------------------------------------- shared bits
+const TIER_NAMES = ["Bronze", "Silver", "Gold", "Platinum", "Diamond", "Master", "Grandmaster"];
+function tierBadge(tier, provisional) {
+  const base = provisional ? "Unranked" : String(tier || "Unranked").split(" ")[0];
+  return h("span", { class: "tier", "data-tier": TIER_NAMES.includes(base) ? base : "Unranked" }, h("i"), provisional ? "Unranked" : tier);
+}
+const fmtInt = (n) => Number(n).toLocaleString(LANG === "ro" ? "ro-RO" : "en-US");
+const playerLink = (id, name, img = true) => h("a", { class: "player", href: `player.html?id=${encodeURIComponent(id)}` },
+  img ? h("img", { src: avatar(id), alt: "", loading: "lazy", width: 34, height: 34 }) : null, h("b", { text: name }));
+const formatLabel = (n) => (n === 1 ? "1v1" : n < 4 ? `${n}v${n}` : "4v4+");
+const tournamentLink = (t) => h("a", { href: `tournament.html?id=${encodeURIComponent(t.id)}`, text: t.name });
+function resultText(placement, round) {
+  if (placement === 1) return T.res_winner;
+  if (placement === 2) return T.res_second;
+  return round ? stageName(round) : "–";
+}
+function tile(value, label) {
+  return h("div", { class: "tile" }, h("div", { class: "v", text: value }), h("div", { class: "l", text: label }));
+}
+const statusTag = (st) => (st && st !== "finished" ? h("span", { class: "tag", text: T.status[st] || st }) : null);
+
+// ---------------------------------------------------------------- home page
+async function homePage() {
+  const root = $("#app");
+  let stats, lb, list, circuitData;
+  try {
+    [stats, lb, list, circuitData] = await Promise.all([load("/stats"), load("/leaderboard"), load("/tournaments"), load("/circuit").catch(() => null)]);
+  } catch { return fail(root, T.err_home); }
+  footerStamp(stats.generated_at);
+  seasonCard((circuitData || {}).season || null);
+  const t = stats.totals;
+  const latest = list.tournaments.slice(0, 6);
+  paint(root, 
+    h("div", { class: "tiles" }, tile(fmtInt(t.tournaments), T.t_tournaments), tile(fmtInt(t.matches), T.t_matches), tile(fmtInt(t.maps), T.t_maps), tile(fmtInt(t.players), T.t_players)),
+    h("div", { class: "cols" },
+      h("section", {}, h("h2", { text: T.home_top }),
+        h("div", { class: "panel scroll" }, h("table", {}, h("tbody", {}, lb.players.slice(0, 5).map((p) => h("tr", {},
+          h("td", { class: "place", text: p.place }), h("td", {}, playerLink(p.osu_id, p.name)),
+          h("td", { class: "hide-sm" }, tierBadge(p.tier, p.provisional)), h("td", { class: "num pts", text: fmtInt(p.rating) })))))),
+        h("p", { class: "more" }, h("a", { href: "leaderboard.html", text: T.all_leaderboard + " →" }))),
+      h("section", {}, h("h2", { text: T.home_latest }),
+        h("div", { class: "panel scroll" }, h("table", {}, h("tbody", {}, latest.map((x) => h("tr", {},
+          h("td", {}, tournamentLink(x), statusTag(x.status)), h("td", { class: "hide-sm muted", text: day(x.date) }), h("td", { class: "num", text: x.winner || "–" })))))),
+        h("p", { class: "more" }, h("a", { href: "tournaments.html", text: T.all_tournaments + " →" })))),
+    h("p", { class: "more" }, h("a", { href: "circuit.html", text: T.view_standings + " →" }), h("a", { href: "rules.html", text: T.view_rules + " →" })));
+}
+
+// --------------------------------------------------------- leaderboard page
+async function leaderboardPage() {
+  const root = $("#app");
+  let data;
+  try { data = await load("/leaderboard"); } catch { return fail(root, T.err_lb); }
+  footerStamp(data.generated_at);
+  const PAGE = 50;
+  let shown = PAGE, query = "", tier = "", sort = "rating", dir = -1;
+  const search = h("input", { type: "search", placeholder: T.search_players, "aria-label": T.search_players });
+  const select = h("select", { "aria-label": T.th_tier }, h("option", { value: "", text: T.all_tiers }),
+    [...TIER_NAMES, "Unranked"].map((n) => h("option", { value: n, text: n })));
+  const body = h("div");
+  paint(root, h("div", { class: "tools row" }, search, select), body);
+  const baseTier = (p) => (p.provisional ? "Unranked" : p.tier.split(" ")[0]);
+  function draw() {
+    let rows = data.players.filter((p) => p.name.toLowerCase().includes(query) && (!tier || baseTier(p) === tier));
+    rows = rows.slice().sort((a, b) => dir * (a[sort] - b[sort]) || a.place - b.place);
+    if (!rows.length) return fail(body, T.no_name);
+    const th = (key, label, cls = "num") => {
+      const b = h("button", { class: "sort", "aria-pressed": sort === key, text: label + (sort === key ? (dir < 0 ? " ↓" : " ↑") : "") });
+      b.onclick = () => { if (sort === key) dir = -dir; else { sort = key; dir = -1; } draw(); };
+      return h("th", { class: cls }, b);
+    };
+    const visible = rows.slice(0, shown);
+    paint(body, 
+      h("div", { class: "panel scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, h("th", { text: "#" }), h("th", { text: T.th_player }), h("th", { class: "hide-sm", text: T.th_tier }),
+          th("rating", T.th_rating), th("tournaments", T.th_tournaments, "num hide-sm"), th("scores", T.th_scores, "num hide-sm"))),
+        h("tbody", {}, visible.map((p) => h("tr", {},
+          h("td", { class: "place", text: p.place }), h("td", {}, playerLink(p.osu_id, p.name)),
+          h("td", { class: "hide-sm" }, tierBadge(p.tier, p.provisional)),
+          h("td", { class: "num pts", text: fmtInt(p.rating) }),
+          h("td", { class: "num hide-sm muted", text: p.tournaments }), h("td", { class: "num hide-sm muted", text: fmtInt(p.scores) })))))),
+      rows.length > shown ? h("button", { class: "btn", text: T.show_more, onclick: () => { shown += PAGE; draw(); } }) : null,
+      h("p", { class: "note", text: `${T.players_count(rows.length)} · ${T.lb_note(data.min_scores)}` }));
+  }
+  search.oninput = () => { query = search.value.trim().toLowerCase(); shown = PAGE; draw(); };
+  select.onchange = () => { tier = select.value; shown = PAGE; draw(); };
+  draw();
+}
+
+// -------------------------------------------------------------- player page
+function circuitSection(d) {
   const rules = Object.entries(d.by_rule).sort((a, b) => b[1] - a[1]);
   const top = Math.max(...rules.map(([, v]) => Math.abs(v)), 1);
-
   const groups = new Map();
   for (const e of d.events) {
     const key = e.tournament || T.manual;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(e);
   }
-
   const ledger = [...groups.entries()].map(([name, events]) => h("div", {},
     h("div", { class: "group" }, h("span", { text: name }), h("span", { text: fmt(events.reduce((s, e) => s + e.points, 0)) })),
     events.map((e) => {
@@ -421,24 +569,152 @@ async function playerPage() {
         h("div", { class: "side" }, h("div", { class: "p", text: (e.points > 0 ? "+" : "") + fmt(e.points) }),
           url ? h("a", { class: "match", href: url, target: "_blank", rel: "noopener" }, T.match, external()) : null));
     })));
-
-  root.replaceChildren(
-    h("div", { class: "who" },
-      h("img", { class: "avatar", src: avatar(d.osu_id), alt: "", width: 92, height: 92 }),
-      h("div", {}, h("h1", { text: d.name }),
-        h("p", { class: "sub", text: `${d.category_label} · ${T.season(d.season.name)}${d.locked ? "" : T.unlocked}` }))),
+  return h("section", {},
+    h("h2", { text: `${T.circuit_h} · ${T.season(d.season.name)}` }),
+    h("p", { class: "muted", text: `${d.category_label}${d.locked ? "" : T.unlocked}` }),
     h("div", { class: "score" },
       h("div", {}, h("div", { class: "big", text: fmt(d.points) }), h("div", { class: "l", text: T.points_label })),
       h("div", {}, h("div", { class: "v", text: d.place ? `#${d.place}` : "–" }), h("div", { class: "l", text: d.place ? T.of_in(d.of) : T.no_place })),
       h("div", {}, h("div", { class: "v", text: d.tournaments }), h("div", { class: "l", text: T.tournaments_played }))),
-    h("h2", { text: T.where_from }),
+    h("h3", { text: T.where_from }),
     h("div", { class: "panel bars" }, rules.map(([rule, v]) => h("div", { class: "bar" },
       h("span", { text: ruleLabel(rule, d.labels[rule]) }),
       h("div", { class: "stitch" }, h("i", { style: `width:${Math.max(4, Math.round((Math.abs(v) / top) * 100))}%` })),
       h("span", { class: "n", text: fmt(v) })))),
-    h("h2", { text: T.every_point }),
+    h("h3", { text: T.every_point }),
     h("div", { class: "panel" }, ledger),
     h("p", { class: "note", text: T.wrong_points }));
+}
+
+async function playerPage() {
+  const root = $("#app");
+  const id = new URLSearchParams(location.search).get("id");
+  if (!id) return fail(root, T.no_player);
+  let d;
+  try { d = await load(`/player/${encodeURIComponent(id)}`); }
+  catch (e) { return fail(root, e.status === 404 ? T.player_404 : T.err_player); }
+  const circuitData = await load(`/circuit/player/${encodeURIComponent(id)}`).catch(() => null);
+
+  document.title = `${d.name} · osu!Romania`;
+  footerStamp(d.generated_at);
+  const r = d.rating;
+  const skill = r ? h("section", {},
+    h("h2", { text: T.skill_h }),
+    h("div", { class: "score" },
+      h("div", {}, h("div", { class: "big", text: fmtInt(r.value) }), h("div", { class: "l" }, tierBadge(r.tier, r.provisional), r.margin ? ` ${T.margin_l(r.margin)}` : "")),
+      h("div", {}, h("div", { class: "v", text: r.place ? T.place_ro(r.place) : "–" }),
+        h("div", { class: "l", text: r.percentile !== null && r.percentile !== undefined ? T.above_pct(Math.round(r.percentile)) : `${fmtInt(r.scores)} ${T.scores_l}` })),
+      h("div", {}, h("div", { class: "v", text: `${fmtInt(r.scores)} ${T.scores_l}` }),
+        h("div", { class: "l", text: r.next_tier ? T.next_tier(r.next_tier, r.points_to_next) : `${fmtInt(r.maps)} ${T.maps_l}` }))),
+    r.provisional ? h("p", { class: "note", text: T.provisional_rating }) : null,
+    d.best_scores.length ? h("div", {}, h("h3", { text: T.best_scores }),
+      h("div", { class: "panel scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, h("th", { text: T.th_map }), h("th", { text: T.th_mods }), h("th", { class: "num", text: T.th_score }), h("th", { class: "num hide-sm", text: T.th_above }), h("th", { class: "num hide-sm", text: T.th_place }))),
+        h("tbody", {}, d.best_scores.map((b) => h("tr", {},
+          h("td", {}, h("a", { class: "match", href: safeUrl(b.beatmap_url) || "#", target: "_blank", rel: "noopener" }, `${T.map_link} ${b.beatmap_id}`, external())),
+          h("td", { class: "muted", text: b.mods }), h("td", { class: "num", text: fmtInt(b.score) }),
+          h("td", { class: "num hide-sm", text: `+${fmt(b.above_expected)}%` }), h("td", { class: "num hide-sm muted", text: `${b.place}/${b.field}` }))))))) : null,
+    Object.keys(r.mods || {}).length ? h("div", {}, h("h3", { text: T.by_mod }),
+      h("div", { class: "chips" }, Object.entries(r.mods).map(([m, v]) => h("span", { class: "pill", text: `${m} · ${v.scores} ${T.scores_l} · ${v.vs_expected > 0 ? "+" : ""}${fmt(v.vs_expected)}% ${T.vs_expected}` })))) : null)
+    : h("p", { class: "muted", text: T.no_skill });
+
+  const ts = d.tournaments.length ? h("section", {},
+    h("h2", { text: T.tournaments_h }),
+    h("div", { class: "panel scroll" }, h("table", {},
+      h("thead", {}, h("tr", {}, h("th", { text: T.th_tournament }), h("th", { class: "hide-sm", text: T.th_date }), h("th", { class: "hide-sm", text: T.th_team }), h("th", { text: T.th_result }))),
+      h("tbody", {}, d.tournaments.map((x) => h("tr", {},
+        h("td", {}, tournamentLink(x), statusTag(x.status)), h("td", { class: "hide-sm muted", text: day(x.date) }),
+        h("td", { class: "hide-sm muted", text: x.team || "–" }), h("td", { text: resultText(x.placement, x.round) }))))))) : null;
+
+  paint(root, 
+    h("div", { class: "who" },
+      h("img", { class: "avatar", src: avatar(d.osu_id), alt: "", width: 80, height: 80 }),
+      h("div", {}, h("h1", { text: d.name }),
+        h("p", { class: "sub" }, h("a", { class: "match", href: `https://osu.ppy.sh/users/${encodeURIComponent(d.osu_id)}`, target: "_blank", rel: "noopener" }, T.osu_profile, external())))),
+    skill, ts, circuitData ? circuitSection(circuitData) : null);
+}
+
+// ---------------------------------------------------------- tournament page
+async function tournamentPage() {
+  const root = $("#app");
+  const id = new URLSearchParams(location.search).get("id");
+  if (!id) return fail(root, T.no_tournament);
+  let d;
+  try { d = await load(`/tournaments/${encodeURIComponent(id)}`); }
+  catch (e) { return fail(root, e.status === 404 ? T.no_tournament : T.err_tournament); }
+  document.title = `${d.name} · osu!Romania`;
+  footerStamp(d.generated_at);
+
+  const facts = h("div", { class: "tiles" },
+    d.winner ? tile(d.winner, T.f_winner) : null,
+    d.runner_up ? tile(d.runner_up, T.f_runner_up) : null,
+    d.host ? tile(d.host, T.f_host) : null,
+    d.teams ? tile(T.teams_n(d.teams, d.team_size), T.f_field) : null,
+    d.matches_total ? tile(fmtInt(d.matches_total), T.f_matches) : null,
+    d.maps_total ? tile(fmtInt(d.maps_total), T.f_maps) : null);
+  const roster = (names) => (names && names.length ? names.join(", ") : "");
+
+  const byStage = new Map();
+  for (const m of d.matches) {
+    const k = m.stage || "–";
+    if (!byStage.has(k)) byStage.set(k, []);
+    byStage.get(k).push(m);
+  }
+  const stageBlocks = [...byStage.entries()].map(([stage, list]) => h("details", { class: "stage" },
+    h("summary", {}, h("b", { text: stageName(stage) }), h("span", { class: "muted", text: ` · ${T.n_matches(list.length)}` })),
+    h("div", { class: "panel scroll" }, h("table", {}, h("tbody", {}, list.map((m) => {
+      const url = safeUrl(m.url);
+      const title = m.kind === "qualifier" ? T.qualifier_lobby : m.team_a && m.team_b ? `${m.team_a} – ${m.team_b}` : m.name || `#${m.mp_id}`;
+      const score = m.kind === "match" && m.points_a !== null && m.points_b !== null ? `${m.points_a} – ${m.points_b}` : "";
+      return h("tr", {}, h("td", { text: title }), h("td", { class: "num pts", text: score }), h("td", { class: "hide-sm muted", text: day(m.played_at) }),
+        h("td", { class: "num" }, url ? h("a", { class: "match", href: url, target: "_blank", rel: "noopener" }, T.match, external()) : null));
+    }))))));
+
+  const links = [];
+  if (d.forum_url && d.forum_url.startsWith("https://")) links.push({ label: T.forum_post, url: d.forum_url });
+  for (const l of d.links) if (typeof l.url === "string" && l.url.startsWith("https://")) links.push(l);
+
+  paint(root, 
+    h("div", { class: "who" }, h("div", {},
+      h("h1", { text: d.name }),
+      h("p", { class: "sub" }, [d.format, day(d.date), d.division, T.status[d.status] || d.status].filter(Boolean).join(" · ")))),
+    links.length ? h("div", { class: "chips" }, links.map((l) => h("a", { class: "pill link", href: l.url, target: "_blank", rel: "noopener" }, l.label, external()))) : null,
+    d.counts_for_circuit ? null : h("p", { class: "note", text: T.circuit_excl }),
+    facts,
+    (d.winner_players.length || d.runner_up_players.length)
+      ? h("p", { class: "muted" }, [d.winner_players.length ? `${T.f_winner}: ${roster(d.winner_players)}` : "", d.runner_up_players.length ? `${T.f_runner_up}: ${roster(d.runner_up_players)}` : ""].filter(Boolean).join("  ·  ")) : null,
+    d.description ? h("p", { class: "desc", text: d.description }) : null,
+    d.siblings.length ? h("div", {}, h("h2", { text: T.other_divisions }),
+      h("div", { class: "chips" }, d.siblings.map((x) => h("span", { class: "pill", text: `${x.name}${x.winner ? " · " + x.winner : ""}` })))) : null,
+    d.participants.length ? h("div", {}, h("h2", { text: T.lineup }),
+      h("div", { class: "panel scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, h("th", { text: T.th_player }), h("th", { class: "hide-sm", text: T.th_team }), h("th", { text: T.th_result }))),
+        h("tbody", {}, d.participants.map((p) => h("tr", {}, h("td", {}, playerLink(p.osu_id, p.name)), h("td", { class: "hide-sm muted", text: p.team || "–" }), h("td", { text: resultText(p.placement, p.round) }))))))) : null,
+    stageBlocks.length ? h("div", {}, h("h2", { text: T.match_list }), stageBlocks) : null);
+}
+
+// ---------------------------------------------------------------- stats page
+async function statsPage() {
+  const root = $("#app");
+  let d;
+  try { d = await load("/stats"); } catch { return fail(root, T.err_stats); }
+  footerStamp(d.generated_at);
+  const t = d.totals;
+  const bars = (rows, label, value) => {
+    const top = Math.max(...rows.map(value), 1);
+    return h("div", { class: "panel bars" }, rows.length ? rows.map((r) => h("div", { class: "bar" }, h("span", { text: label(r) }),
+      h("div", { class: "stitch" }, h("i", { style: `width:${Math.max(3, Math.round((value(r) / top) * 100))}%` })), h("span", { class: "n", text: value(r) }))) : h("p", { class: "muted", text: T.st_none }));
+  };
+  const people = (rows, text) => h("div", { class: "panel scroll" }, rows.length ? h("table", {}, h("tbody", {}, rows.map((r, i) => h("tr", {},
+    h("td", { class: "place", text: i + 1 }), h("td", {}, playerLink(r.osu_id, r.name)), h("td", { class: "num muted", text: text(r) }))))) : h("p", { class: "muted pad", text: T.st_none }));
+  paint(root, 
+    h("div", { class: "tiles" }, tile(fmtInt(t.tournaments), T.t_tournaments), tile(fmtInt(t.matches), T.t_matches), tile(fmtInt(t.maps), T.t_maps), tile(fmtInt(t.players), T.t_players)),
+    h("div", { class: "cols" },
+      h("section", {}, h("h2", { text: T.st_by_year }), bars(d.by_year, (r) => r.year, (r) => r.tournaments)),
+      h("section", {}, h("h2", { text: T.st_by_format }), bars(d.by_format, (r) => formatLabel(r.team_size), (r) => r.tournaments))),
+    h("div", { class: "cols" },
+      h("section", {}, h("h2", { text: T.st_active }), people(d.most_active, (r) => T.n_tourn(r.tournaments))),
+      h("section", {}, h("h2", { text: T.st_titles }), people(d.most_titles, (r) => T.n_titles(r.titles)))));
 }
 
 // --------------------------------------------------------------- rules page
@@ -470,7 +746,7 @@ async function rulesPage() {
     [R.host[0], `+${p.host}`, desc(R.host)],
   ];
   seasonCard(r.season);
-  root.replaceChildren(
+  paint(root, 
     h("div", { class: "panel scroll rules" }, h("table", {},
       h("thead", {}, h("tr", {}, h("th", { text: T.th_rule }), h("th", { text: T.th_pts }), h("th", { class: "hide-sm", text: T.th_means }))),
       h("tbody", {}, rows.map(([a, b, c]) => h("tr", {}, h("td", { text: a }), h("td", { class: "v", text: b }), h("td", { class: "hide-sm muted", text: c })))))),
@@ -489,16 +765,15 @@ async function tournamentsPage() {
   footerStamp(data.generated_at);
   const search = h("input", { type: "search", placeholder: T.search_tournament, "aria-label": T.search_tournament });
   const body = h("div");
-  root.replaceChildren(h("div", { class: "tools" }, search), body);
+  paint(root, h("div", { class: "tools" }, search), body);
   function draw() {
     const q = search.value.trim().toLowerCase();
     const rows = data.tournaments.filter((t) => t.name.toLowerCase().includes(q) || (t.winner || "").toLowerCase().includes(q));
     if (!rows.length) return fail(body, T.none_found);
-    body.replaceChildren(h("div", { class: "panel scroll" }, h("table", {},
+    paint(body, h("div", { class: "panel scroll" }, h("table", {},
       h("thead", {}, h("tr", {}, h("th", { text: T.th_tournament }), h("th", { class: "hide-sm", text: T.th_date }), h("th", { class: "hide-sm", text: T.th_format }), h("th", { text: T.th_winner }))),
       h("tbody", {}, rows.map((t) => h("tr", {},
-        h("td", {}, t.forum_url && t.forum_url.startsWith("https://") ? h("a", { href: t.forum_url, target: "_blank", rel: "noopener", text: t.name }) : t.name,
-          t.status !== "finished" ? h("span", { class: "tag", text: T[t.status] || t.status }) : null),
+        h("td", {}, tournamentLink(t), statusTag(t.status)),
         h("td", { class: "hide-sm muted", text: day(t.date) }),
         h("td", { class: "hide-sm muted", text: t.format }),
         h("td", { text: t.winner || "–" })))))),
@@ -508,4 +783,4 @@ async function tournamentsPage() {
   draw();
 }
 
-({ circuit: circuitPage, player: playerPage, rules: rulesPage, tournaments: tournamentsPage }[page] || (() => {}))();
+({ home: homePage, leaderboard: leaderboardPage, circuit: circuitPage, player: playerPage, rules: rulesPage, tournaments: tournamentsPage, tournament: tournamentPage, stats: statsPage }[page] || (() => {}))();

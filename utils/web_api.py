@@ -46,12 +46,19 @@ class Cache:
                 return hit[1]
 
             value = await build()
+
+            if len(self.values) >= 2000:  # ids come from the visitor: keep it bounded
+                self.values.clear()
+                self.locks.clear()
+
             self.values[key] = (time.monotonic(), value)
 
             return value
 
 
 cache = Cache(CACHE_SECONDS)
+# The skill fit is heavy: keep its results longer.
+slow = Cache(max(CACHE_SECONDS, 300))
 
 
 def guild_id() -> int:
@@ -111,8 +118,67 @@ async def tournaments(request: web.Request) -> web.Response:
     return reply(await cache.get("tournaments", build))
 
 
+async def leaderboard(request: web.Request) -> web.Response:
+    async def build() -> dict[str, Any]:
+        return await asyncio.to_thread(web_data.leaderboard)
+
+    return reply(await slow.get("leaderboard", build))
+
+
+def _id(request: web.Request, key: str) -> int | None:
+    try:
+        return int(request.match_info[key])
+    except ValueError:
+        return None
+
+
+async def player(request: web.Request) -> web.Response:
+    osu_id = _id(request, "osu_id")
+
+    if osu_id is None:
+        return reply({"error": "bad id"}, 400)
+
+    async def build() -> dict[str, Any] | None:
+        return await asyncio.to_thread(web_data.player, guild_id(), osu_id)
+
+    payload = await slow.get(f"player:{osu_id}", build)
+
+    if payload is None:
+        return reply({"error": "unknown player"}, 404)
+
+    return reply(payload)
+
+
+async def tournament(request: web.Request) -> web.Response:
+    tid = _id(request, "tid")
+
+    if tid is None:
+        return reply({"error": "bad id"}, 400)
+
+    async def build() -> dict[str, Any] | None:
+        return await asyncio.to_thread(web_data.tournament, guild_id(), tid)
+
+    payload = await cache.get(f"tournament:{tid}", build)
+
+    if payload is None:
+        return reply({"error": "unknown tournament"}, 404)
+
+    return reply(payload)
+
+
+async def stats(request: web.Request) -> web.Response:
+    async def build() -> dict[str, Any]:
+        return await asyncio.to_thread(web_data.stats, guild_id())
+
+    return reply(await cache.get("stats", build))
+
+
 def register(app: web.Application) -> None:
     app.router.add_get("/api/v1/circuit", circuit_overview)
     app.router.add_get("/api/v1/circuit/rules", circuit_rules)
     app.router.add_get("/api/v1/circuit/player/{osu_id}", circuit_player)
     app.router.add_get("/api/v1/tournaments", tournaments)
+    app.router.add_get("/api/v1/leaderboard", leaderboard)
+    app.router.add_get("/api/v1/player/{osu_id}", player)
+    app.router.add_get("/api/v1/tournaments/{tid}", tournament)
+    app.router.add_get("/api/v1/stats", stats)

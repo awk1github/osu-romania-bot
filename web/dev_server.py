@@ -183,6 +183,119 @@ def rules_payload() -> dict:
     }
 
 
+TIERS = [(0, "Bronze"), (900, "Silver"), (1000, "Gold"), (1100, "Platinum"), (1200, "Diamond"), (1300, "Master"), (1400, "Grandmaster")]
+
+
+def tier_name(rating: int) -> str:
+    base = [name for floor, name in TIERS if rating >= floor][-1]
+    floor = max(f for f, n in TIERS if n == base)
+
+    return base if base == "Grandmaster" else f"{base} {4 - min(3, max(0, (rating - floor) // 25)) if base != 'Bronze' else 4 - min(3, max(0, (rating - 750) // 40))}"
+
+
+def rating_of(data: dict, osu_id: int) -> int:
+    name, by_rule, n_tourn, index = data["players"][osu_id]
+
+    return 700 + round(sum(by_rule.values()) * 7.5) + random.Random(osu_id).randint(-50, 50)
+
+
+def leaderboard_payload(data: dict) -> dict:
+    rows = []
+
+    for osu_id, (name, by_rule, n_tourn, index) in data["players"].items():
+        rating = rating_of(data, osu_id)
+        scores = n_tourn * random.Random(osu_id).randint(8, 22)
+        rows.append({"osu_id": osu_id, "name": name, "rating": rating, "tier": tier_name(rating), "provisional": scores < 40,
+                     "scores": scores, "maps": scores // 2, "tournaments": n_tourn})
+
+    rows.sort(key=lambda r: -r["rating"])
+
+    for place, row in enumerate(rows, start=1):
+        row["place"] = place
+
+    return {"players": rows, "tiers": [{"name": n, "from": f} for f, n in TIERS[1:]], "scores_used": 52000, "maps_used": 9800,
+            "min_scores": 5, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+
+
+def skill_player(data: dict, osu_id: int) -> dict | None:
+    found = data["players"].get(osu_id)
+
+    if not found:
+        return None
+
+    rnd = random.Random(osu_id)
+    board = leaderboard_payload(data)["players"]
+    mine = next(r for r in board if r["osu_id"] == osu_id)
+    base = player_payload(data, osu_id)
+    cups = {e["tournament_id"]: e for e in base["events"]}
+    tours = []
+
+    for tid in cups:
+        t = next(x for x in data["tournaments"] if x["id"] == tid)
+        placement = rnd.choice([None, None, None, 1, 2])
+        tours.append({"id": t["id"], "name": t["name"], "format": t["format"], "status": t["status"], "date": t["date"],
+                      "team": None, "round": rnd.choice(STAGES[1:]), "placement": placement, "played": True})
+
+    tours.sort(key=lambda x: x["date"], reverse=True)
+
+    return {
+        "osu_id": osu_id, "name": found[0],
+        "rating": {"value": mine["rating"], "tier": mine["tier"], "provisional": mine["provisional"], "scores": mine["scores"],
+                   "maps": mine["maps"], "margin": rnd.randint(30, 120), "percentile": round(100 - mine["place"] * 100 / len(board), 1),
+                   "next_tier": "Gold 1", "points_to_next": rnd.randint(5, 60), "place": mine["place"],
+                   "mods": {"NM": {"scores": 40, "vs_expected": -3.2}, "HD": {"scores": 22, "vs_expected": 5.1}, "HR": {"scores": 15, "vs_expected": 1.4}}},
+        "best_scores": [{"beatmap_id": 4000000 + i, "beatmap_url": f"https://osu.ppy.sh/beatmaps/{4000000 + i}", "mods": rnd.choice(["NM", "HD", "HR", "DT"]),
+                         "score": rnd.randint(620000, 1010000), "above_expected": round(rnd.uniform(12, 40), 1), "place": rnd.randint(1, 6), "field": rnd.randint(30, 80)} for i in range(5)],
+        "tournaments": tours,
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+
+
+def tournament_detail(data: dict, tid: int) -> dict | None:
+    t = next((x for x in data["tournaments"] if x["id"] == tid), None)
+
+    if not t:
+        return None
+
+    rnd = random.Random(tid)
+    people = rnd.sample(list(data["players"].items()), 12)
+    matches = []
+
+    for stage, count in (("Qualifiers", 3), ("Round of 16", 8), ("Quarterfinals", 4), ("Semifinals", 2), ("Finals", 1)):
+        for i in range(count):
+            a, b = rnd.sample(people, 2)
+
+            matches.append({"mp_id": rnd.randint(100000000, 119999999), "url": "https://osu.ppy.sh/community/matches/%d" % rnd.randint(100000000, 119999999),
+                            "stage": stage, "played_at": t["date"], "name": f"{t['name']}: ({a[1][0]}) vs ({b[1][0]})",
+                            "kind": "qualifier" if stage == "Qualifiers" else "match", "team_a": a[1][0], "team_b": b[1][0],
+                            "points_a": None if stage == "Qualifiers" else rnd.randint(0, 6), "points_b": None if stage == "Qualifiers" else rnd.randint(0, 6)})
+
+    return {
+        **{k: t[k] for k in ("id", "name", "format", "team_size", "status", "date", "teams", "series", "division", "rank_min", "rank_max", "forum_url")},
+        "description": "A made-up tournament used to preview this page. Single elimination after a qualifier stage; double picks, NoMod to TieBreaker.",
+        "host": rnd.choice(NAMES), "links": [{"label": "Challonge", "url": "https://challonge.com/"}],
+        "winner": t["winner"], "runner_up": rnd.choice(NAMES) if t["winner"] else None, "winner_players": [], "runner_up_players": [],
+        "counts_for_circuit": tid % 7 != 0, "matches_total": len(matches), "maps_total": len(matches) * 9,
+        "stages": [], "siblings": [{"name": "Delta Cup #2 (Open)", "division": "Open", "winner": "Wren"}] if tid % 3 == 0 else [],
+        "participants": [{"osu_id": pid, "name": p[0], "team": None, "round": rnd.choice(STAGES[1:]), "placement": 1 if i == 0 else 2 if i == 1 else None}
+                         for i, (pid, p) in enumerate(people)],
+        "matches": matches, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+
+
+def stats_payload(data: dict) -> dict:
+    board = leaderboard_payload(data)["players"]
+
+    return {
+        "totals": {"tournaments": 431, "finished": 420, "matches": 5120, "maps": 41230, "players": 760},
+        "by_year": [{"year": str(y), "tournaments": n} for y, n in zip(range(2019, 2027), (18, 41, 58, 66, 72, 80, 64, 32))],
+        "by_format": [{"team_size": 1, "tournaments": 330}, {"team_size": 2, "tournaments": 62}, {"team_size": 3, "tournaments": 22}, {"team_size": 4, "tournaments": 17}],
+        "most_active": [{"osu_id": r["osu_id"], "name": r["name"], "tournaments": 60 - i * 4} for i, r in enumerate(board[:10])],
+        "most_titles": [{"osu_id": r["osu_id"], "name": r["name"], "titles": 14 - i} for i, r in enumerate(board[:8])],
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+
+
 def make_handler(api: str | None):
     data = None if api else demo()
 
@@ -231,6 +344,22 @@ def make_handler(api: str | None):
 
             if route == "/api/v1/tournaments":
                 return self.send_json({"tournaments": data["tournaments"], "generated_at": data["overview"]["generated_at"]})
+
+            if route == "/api/v1/leaderboard":
+                return self.send_json(leaderboard_payload(data))
+
+            if route == "/api/v1/stats":
+                return self.send_json(stats_payload(data))
+
+            if route.startswith("/api/v1/player/") or route.startswith("/api/v1/tournaments/"):
+                try:
+                    number = int(route.rsplit("/", 1)[1])
+                except ValueError:
+                    number = -1
+
+                payload = skill_player(data, number) if "/player/" in route else tournament_detail(data, number)
+
+                return self.send_json(payload or {"error": "not found"}, 200 if payload else 404)
 
             if route.startswith("/api/v1/circuit/player/"):
                 try:
