@@ -79,6 +79,14 @@ def demo() -> dict:
             }
         )
 
+    today = datetime.now(timezone.utc).replace(hour=14, minute=0, second=0, microsecond=0)
+
+    for cup, offset in enumerate((6, 36, 66)):
+        tournaments.insert(0, {
+            "id": 900 + cup, "name": f"Mini Cup #{cup + 8}", "format": "1v1", "team_size": 1, "status": "registration",
+            "date": (today + timedelta(days=offset)).isoformat(), "teams": None, "winner": None, "series": "Mini Cup", "division": None,
+            "forum_url": None, "rank_min": None, "rank_max": None})
+
     categories, players, taken = [], {}, set()
     seq = 1_000_000
 
@@ -322,6 +330,39 @@ def seed_demo_state(data: dict) -> None:
     ]
 
 
+def schedule_payload(data: dict) -> dict:
+    """Made-up schedule relative to today: matches of a running tournament and three mini cups."""
+    rnd = random.Random(11)
+    now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    upcoming, results = [], []
+    stages = ["Round of 32", "Round of 16", "Quarterfinals", "Semifinals"]
+
+    for day in range(-14, 28):
+        if rnd.random() < 0.4:
+            continue
+        for n in range(rnd.randint(1, 3)):
+            when = (now + timedelta(days=day)).replace(hour=15 + n * 2)
+            a, b = rnd.sample(NAMES, 2)
+            row = {"tournament_id": 100, "tournament": "Dacia Major #1", "series": "Dacia Major", "stage": rnd.choice(stages), "when": when.isoformat(),
+                   "has_time": True, "team1": a, "team2": b, "romanian": True, "played": when < now, "stream": "https://twitch.tv/osuromania" if n == 0 else None, "url": None}
+            if when < now:
+                results.append({**{k: row[k] for k in ("tournament_id", "tournament", "series", "stage", "when", "team1", "team2")}, "points1": rnd.choice([5, 6, 7]), "points2": rnd.randint(0, 4), "url": "https://osu.ppy.sh/community/matches/1"})
+            else:
+                upcoming.append(row)
+
+    for cup, offset in enumerate((6, 36, 66)):
+        day = now + timedelta(days=offset)
+        for stage_index, stage in enumerate(["Round of 16", "Quarterfinals", "Semifinals", "Finals"]):
+            for n in range([4, 4, 2, 1][stage_index]):
+                a, b = rnd.sample(NAMES, 2)
+                upcoming.append({"tournament_id": 900 + cup, "tournament": f"Mini Cup #{cup + 8}", "series": "Mini Cup", "stage": stage,
+                                 "when": (day.replace(hour=14) + timedelta(hours=stage_index * 2, minutes=n * 25)).isoformat(), "has_time": True, "team1": a, "team2": b,
+                                 "romanian": True, "played": False, "stream": "https://twitch.tv/osuromania", "url": None})
+
+    upcoming.sort(key=lambda x: x["when"])
+    return {"upcoming": upcoming, "results": results, "generated_at": data["overview"]["generated_at"]}
+
+
 def mappool_index_payload(data: dict) -> dict:
     return {"pools": [{"id": t["id"], "name": t["name"], "format": t["format"], "date": t["date"], "maps": 14 + t["id"] % 9,
                        "stages": 3 + t["id"] % 3, "label": "Week %d" % (t["id"] % 20) if t["id"] % 5 == 0 else None}
@@ -548,6 +589,9 @@ def make_handler(api: str | None):
             if route.startswith("/api/v1/mappools/"):
                 payload = mappool_payload(data, int(route.rsplit("/", 1)[1]))
                 return self.send_json(payload or {"error": "unknown mappool"}, 200 if payload else 404)
+
+            if route == "/api/v1/schedule":
+                return self.send_json(schedule_payload(data))
 
             if route == "/api/v1/server":
                 return self.send_json(server_payload())

@@ -564,3 +564,47 @@ def site_text() -> dict[str, Any]:
             out.setdefault(row["lang"], {})[row["path"]] = row["value"]
 
     return {"overrides": out}
+
+def schedule(guild_id: int) -> dict[str, Any]:
+    """Matches for the calendar: the sheets' schedules and recent results."""
+    with db.connect() as conn:
+        upcoming = [
+            {
+                "tournament_id": r["tid"], "tournament": r["tname"], "series": r["series"],
+                "stage": r["stage"], "when": r["when_utc"], "has_time": bool(r["has_time"]),
+                "team1": r["team1"], "team2": r["team2"], "romanian": bool(r["romanian"]),
+                "played": bool(r["played"]), "stream": r["twitch"],
+                "url": match_url(r["mp_id"]) if r["mp_id"] else None,
+            }
+            for r in conn.execute(
+                """
+                SELECT s.stage, s.when_utc, s.has_time, s.team1, s.team2, s.romanian,
+                       s.played, s.twitch, s.mp_id, t.id AS tid, t.name AS tname, t.series
+                FROM tournament_schedule s JOIN tournaments t ON t.id = s.tournament_id
+                WHERE t.guild_id = ? AND t.status != 'cancelled' AND s.when_utc IS NOT NULL
+                  AND s.when_utc >= date('now', '-45 day') AND s.when_utc <= date('now', '+270 day')
+                ORDER BY s.when_utc LIMIT 1500
+                """,
+                (guild_id,),
+            )
+        ]
+        results = [
+            {
+                "tournament_id": r["tid"], "tournament": r["tname"], "series": r["series"],
+                "stage": r["stage"], "when": r["played_at"], "team1": r["team_a"], "team2": r["team_b"],
+                "points1": r["points_a"], "points2": r["points_b"], "url": match_url(r["mp_id"]),
+            }
+            for r in conn.execute(
+                """
+                SELECT m.mp_id, m.stage, m.team_a, m.team_b, m.points_a, m.points_b, m.played_at,
+                       t.id AS tid, t.name AS tname, t.series
+                FROM tournament_matches m JOIN tournaments t ON t.id = m.tournament_id
+                WHERE t.guild_id = ? AND t.status != 'cancelled' AND m.kind = 'match'
+                  AND m.team_a IS NOT NULL AND m.team_b IS NOT NULL AND m.played_at IS NOT NULL
+                  AND m.played_at >= date('now', '-45 day')
+                ORDER BY m.played_at DESC LIMIT 1500
+                """,
+                (guild_id,),
+            )
+        ]
+    return {"upcoming": upcoming, "results": results, "generated_at": _stamp()}

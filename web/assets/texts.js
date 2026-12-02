@@ -327,3 +327,80 @@ Object.assign(CIRCUIT.ro, {
     "Apar în calendar cu eticheta Mini cup și, ca orice turneu, pot aduce puncte în Circuit. Staff-ul stabilește cât valorează un mini cup; vezi asta pe pagina turneului.",
   ], "Vrei să organizezi unul?", "Vorbește cu staff-ul pe Discord și mini cup-ul va fi adăugat în calendar."],
 });
+
+// ---- additions: popup, calendar of matches, mini cup page, home before the season ----
+Object.assign(TEXT.en, {
+  close: "Close", news_from_staff: "News from the staff",
+  sub_calendar: "Every match by day. Mini Cups are highlighted.",
+  n_matches: (n) => (n === 1 ? "1 match" : `${n} matches`), upcoming_matches: "Next matches", matches_on: (d) => `Matches on ${d}`,
+  no_matches_day: "No matches on this day.", no_matches_soon: "No matches are scheduled yet. They appear here as soon as a tournament publishes its schedule.",
+  tba: "TBA", tz_note: "Times are shown in your time zone.", watch: "Watch", result: "Result", clear_day: "Show the next matches",
+  next_minicup: "Next Mini Cup", mini_about: "How Mini Cups work", mini_stages_one_day: "4 stages, one day", mini_cup_day: "Mini Cup day",
+  in_days: (n) => (n <= 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`), mini_tag_big: "Mini Cup",
+  pre_h: "Get ready for the season", pre_text: "The standings open on 1 January. Until then, every tournament is a chance to warm up: here is what is coming.",
+  pre_next: "Next tournaments", pre_rules: "See how points work", mini_facts_h: "At a glance",
+  mini_upcoming_none: "The next Mini Cup has not been scheduled yet.",
+});
+Object.assign(TEXT.ro, {
+  close: "Închide", news_from_staff: "Noutăți de la staff",
+  sub_calendar: "Fiecare meci pe zile. Mini Cup-urile sunt evidențiate.",
+  n_matches: (n) => (n === 1 ? "1 meci" : `${n} meciuri`), upcoming_matches: "Următoarele meciuri", matches_on: (d) => `Meciuri pe ${d}`,
+  no_matches_day: "Nu sunt meciuri în această zi.", no_matches_soon: "Nu sunt meciuri programate încă. Apar aici imediat ce un turneu publică programul.",
+  tba: "Va fi anunțat", tz_note: "Orele sunt afișate în fusul tău orar.", watch: "Urmărește", result: "Rezultat", clear_day: "Arată următoarele meciuri",
+  next_minicup: "Următorul Mini Cup", mini_about: "Cum funcționează Mini Cup-urile", mini_stages_one_day: "4 etape, o singură zi", mini_cup_day: "Ziua Mini Cup-ului",
+  in_days: (n) => (n <= 0 ? "azi" : n === 1 ? "mâine" : `în ${n} zile`), mini_tag_big: "Mini Cup",
+  pre_h: "Pregătește-te pentru sezon", pre_text: "Clasamentul se deschide pe 1 ianuarie. Până atunci, fiecare turneu e o ocazie de încălzire: iată ce urmează.",
+  pre_next: "Următoarele turnee", pre_rules: "Vezi cum se strâng punctele", mini_facts_h: "Pe scurt",
+  mini_upcoming_none: "Următorul Mini Cup nu a fost programat încă.",
+});
+Object.assign(CIRCUIT.en, {
+  cup: {
+    title: "Mini Cups",
+    intro: "A Mini Cup is a one-day 1v1 tournament that the community plays every month. You sign up, you get a random seed, and by the end of the evening one player has won it. Every match is against another Romanian, so there is nowhere to hide.",
+    format_h: "Format",
+    format: [
+      "1v1 tournament.",
+      "All the brackets are played in the same day.",
+      "Seeds are random, so anyone can meet anyone.",
+      "There is no limit to the number of players.",
+      "It happens every month.",
+    ],
+    points_h: "Circuit points",
+    points: "Mini Cups award extra points to the Circuit. Points are given for every stage you reach, and they are worth more than in a normal tournament, because every match is a head-to-head against another Romanian. The exact values are announced before each Mini Cup.",
+    stream_h: "Streams and hosting",
+    stream: "Matches are streamed and hosted automatically by an osu! bot, so the lobbies start on time and you only have to show up and play.",
+    help_h: "If something goes wrong",
+    help: "If anything goes wrong during a match, contact the mods on Discord and they will sort it out.",
+    sched_h: "Schedule",
+    sched: "The set schedule for the four stages is TBA.",
+    stages: ["Round of 16", "Quarterfinals", "Semifinals", "Finals"],
+    facts: [["Type", "1v1"], ["Played", "One day"], ["Seeding", "Random"], ["Players", "No limit"], ["When", "Every month"], ["Circuit", "Extra points"], ["Stream", "Yes, autohosted"]],
+  },
+});
+Object.assign(CIRCUIT.ro, {
+  cup: {
+    title: "Mini Cup-uri",
+    intro: "Un Mini Cup este un turneu 1v1 de o singură zi, pe care comunitatea îl joacă în fiecare lună. Te înscrii, primești un seed aleatoriu, iar până seara un jucător îl câștigă. Fiecare meci este împotriva unui alt român, deci nu ai unde să te ascunzi.",
+    format_h: "Format",
+    format: [
+      "Turneu 1v1.",
+      "Toate bracketurile se joacă în aceeași zi.",
+      "Seed-urile sunt aleatorii, deci oricine poate întâlni pe oricine.",
+      "Nu există limită de jucători.",
+      "Are loc în fiecare lună.",
+    ],
+    points_h: "Puncte în Circuit",
+    points: "Mini Cup-urile oferă puncte în plus în Circuit. Se dau puncte pentru fiecare etapă la care ajungi și valorează mai mult decât într-un turneu obișnuit, pentru că fiecare meci este față în față cu un alt român. Valorile exacte se anunță înainte de fiecare Mini Cup.",
+    stream_h: "Stream și găzduire",
+    stream: "Meciurile sunt transmise și găzduite automat de un bot osu!, deci lobby-urile încep la timp și tu doar vii și joci.",
+    help_h: "Dacă apare o problemă",
+    help: "Dacă ceva nu merge în timpul unui meci, contactează moderatorii pe Discord și o rezolvă ei.",
+    sched_h: "Program",
+    sched: "Programul stabilit pentru cele patru etape va fi anunțat.",
+    stages: ["Optimi", "Sferturi", "Semifinale", "Finala"],
+    facts: [["Tip", "1v1"], ["Se joacă", "O singură zi"], ["Seed", "Aleatoriu"], ["Jucători", "Fără limită"], ["Când", "În fiecare lună"], ["Circuit", "Puncte în plus"], ["Stream", "Da, găzduit automat"]],
+  },
+});
+
+Object.assign(TEXT.en, { docs_commands_h: "Commands and features", docs_commands_sub: "The full reference, the same as /help in Discord. Command names are in English everywhere." });
+Object.assign(TEXT.ro, { docs_commands_h: "Comenzi și funcții", docs_commands_sub: "Referința completă, aceeași cu /help pe Discord. Numele comenzilor sunt în engleză peste tot." });

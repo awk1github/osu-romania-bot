@@ -168,6 +168,14 @@ async def tournament(request: web.Request) -> web.Response:
 
 
 @api
+async def schedule(request: web.Request) -> web.Response:
+    async def build() -> dict[str, Any]:
+        return await asyncio.to_thread(web_data.schedule, guild_id())
+
+    return reply(await cache.get("schedule", build))
+
+
+@api
 async def stats(request: web.Request) -> web.Response:
     async def build() -> dict[str, Any]:
         return await asyncio.to_thread(web_data.stats, guild_id())
@@ -299,6 +307,7 @@ def register(app: web.Application, bot: Any = None) -> None:
     app.router.add_get("/api/v1/player/{osu_id}", player)
     app.router.add_get("/api/v1/tournaments/{tid}", tournament)
     app.router.add_get("/api/v1/stats", stats)
+    app.router.add_get("/api/v1/schedule", schedule)
     app.router.add_get("/api/v1/news", news)
     app.router.add_get("/api/v1/mappools", mappools)
     app.router.add_get("/api/v1/mappools/{tid}", mappool)

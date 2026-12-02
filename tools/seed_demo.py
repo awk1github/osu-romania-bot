@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT))
 
 # Tables the script fills; --force empties them first.
 OWNED_TABLES = [
+    "tournament_schedule",
     "tournament_match_scores", "tournament_match_games", "tournament_match_players", "tournament_matches",
     "tournament_stages", "tournament_entries", "tournament_teammates", "tournament_pool_maps",
     "tournament_pool_info", "tournament_wiki", "circuit_tournaments", "circuit_staff", "tournaments",
@@ -311,7 +312,7 @@ class Seeder:
             "INSERT OR REPLACE INTO tournament_wiki (tournament_id, description, host, links, updated_by, updated_at) VALUES (?,?,?,?,?,?)",
             (tid, f"Demo tournament with {n} {'players' if team_size == 1 else 'teams'}, {bracket} in the bracket.", rnd.choice(GIVEN), json.dumps([["Challonge", f"https://challonge.com/demo{tid}"]]) if rnd.random() < 0.6 else "[]", 1, iso(start)))
         self.c.execute("INSERT OR REPLACE INTO circuit_tournaments (tournament_id, counts, multiplier, has_qualifiers, qualifier_players, bracket_slots) VALUES (?,?,?,?,?,?)",
-                       (tid, 1, 0.5 if mini else 1.0, 1, n, bracket))
+                       (tid, 1, 1.5 if mini else 1.0, 1, n, bracket))
         roles = ["referee", "mappooler", "caster", "streamer", "playtester"]
         helpers = rnd.sample([p for p in self.players if p.country == "RO"], 3)
         for helper, role in zip(helpers, rnd.sample(roles, 3)):
@@ -409,10 +410,36 @@ def main() -> int:
             seeder.tournament(title, start, max(8, size), team_size, low, high, "finished", series, division, mini=mini)
         # one that is running right now, a few that are coming, one cancelled
         seeder.tournament("Dacia Major #1", today - timedelta(days=2), 32, 1, None, None, "ongoing", "Dacia Major", None)
-        for offset, series in ((9, "Carpathian Cup"), (17, "Mini Cup"), (26, "Black Sea Invitational"), (41, "Danube Open")):
+        for offset, series in ((9, "Carpathian Cup"), (17, "Mini Cup"), (26, "Black Sea Invitational"), (41, "Danube Open"), (47, "Mini Cup"), (77, "Mini Cup")):
             seeder.tournament(f"{series} {'' if series == 'Mini Cup' else '4 digit '}#{counters.get(series, 0) + 1}", today + timedelta(days=offset), 32, 1, None if series == "Mini Cup" else 1000, None if series == "Mini Cup" else 9999, "registration", series, None)
         seeder.tournament("Moldova Clash #1", today - timedelta(days=40), 32, 1, None, None, "cancelled", "Moldova Clash", None)
         seeder.flush()
+
+        # a schedule for what is running or coming (the calendar shows matches)
+        ro_names = [p.name for p in players if p.country == "RO"]
+        stage_names = ["Round of 16", "Quarterfinals", "Semifinals", "Finals"]
+        for row in conn.execute("SELECT id, name, start_date, status FROM tournaments WHERE status IN ('ongoing', 'registration')").fetchall():
+            start = datetime.fromisoformat(row["start_date"])
+            mini = "mini cup" in row["name"].lower()
+            made = 0
+            if mini:
+                for stage_index, stage in enumerate(stage_names):
+                    for n in range([4, 4, 2, 1][stage_index]):
+                        when = start.replace(hour=14, minute=0) + timedelta(hours=stage_index * 2, minutes=n * 25)
+                        a, b = rnd.sample(ro_names, 2)
+                        conn.execute("INSERT OR REPLACE INTO tournament_schedule (tournament_id, match_key, stage, when_utc, has_time, team1, team2, romanian, played, twitch) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                                     (row["id"], f"{stage}-{n}", stage, iso(when), 1, a, b, 1, 0, "https://twitch.tv/osuromania"))
+                continue
+            for day in range(0, 30 if row["status"] == "ongoing" else 20):
+                moment = start + timedelta(days=day)
+                if rnd.random() < 0.45:
+                    continue
+                for n in range(rnd.randint(1, 3)):
+                    when = moment.replace(hour=15 + n * 2, minute=rnd.choice([0, 30]))
+                    stage = rnd.choice(["Round of 32", "Round of 16", "Quarterfinals"])
+                    a, b = rnd.sample(ro_names + [p.name for p in players if p.country != "RO"][:30], 2)
+                    conn.execute("INSERT OR REPLACE INTO tournament_schedule (tournament_id, match_key, stage, when_utc, has_time, team1, team2, romanian, played, twitch) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                                 (row["id"], f"{stage}-{day}-{n}", stage, iso(when), 1, a, b, 1 if a in ro_names or b in ro_names else 0, 1 if when < today else 0, "https://twitch.tv/osuromania" if rnd.random() < 0.5 else None))
 
         for title, body, pinned in NEWS:
             conn.execute("INSERT INTO site_news (title, body, pinned, author_id, author_name, created_at) VALUES (?,?,?,?,?,?)", (title, body, pinned, 1, "Staff", iso(today - timedelta(days=rnd.randint(1, 20)))))
