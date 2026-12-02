@@ -5475,19 +5475,25 @@ class Tournaments(commands.Cog):
             await server_only(interaction)
             return
 
+        # Answer within Discord's 3 seconds first; the lookups can be slow
+        # when the bot is busy.
+        await interaction.response.defer()
+
         if tournament is None:
-            entries = wiki_data.index(guild.id, limit=500)
-            await interaction.response.send_message(
+            entries = await asyncio.to_thread(
+                wiki_data.index, guild.id, 500
+            )
+            await interaction.followup.send(
                 embed=wiki_index_embed(entries),
                 view=WikiIndexView(entries) if len(entries) > WIKI_PER_PAGE
                 else discord.utils.MISSING,
             )
             return
 
-        row = wiki_data.get(guild.id, tournament)
+        row = await asyncio.to_thread(wiki_data.get, guild.id, tournament)
 
         if row is None:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=EmbedFactory.error(
                     "Not Found",
                     "I could not find that tournament. Pick one from "
@@ -5497,7 +5503,8 @@ class Tournaments(commands.Cog):
             )
             return
 
-        await send_pages(interaction, wiki_pages(wiki_data.build(row)))
+        page = await asyncio.to_thread(wiki_data.build, row)
+        await send_pages(interaction, wiki_pages(page))
 
     @tournament.command(
         name="wiki-edit",
