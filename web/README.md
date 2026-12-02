@@ -35,6 +35,19 @@ button in the top right switches between dark and light.
 Check: `https://your-subdomain/api/v1/circuit` shows JSON, and the site
 shows the table.
 
+## Testing with made-up data
+
+An empty local database shows an empty site. `tools/seed_demo.py` fills it with invented data, so the
+real code (rating fit, circuit engine, API) runs on something big:
+
+    python tools/seed_demo.py --circuit-preview     # 120 Romanian players, ~155 tournaments, ~80,000 scores
+    python tools/seed_demo.py --force               # run again: replace what it made earlier
+
+`--circuit-preview` pretends it is mid-April 2027 so Season 1 already has points; without it the data ends
+today and the Circuit stays empty until 1 January. The script refuses to touch a database that already has
+tournaments unless `--force` is given. Names, ids, scores and maps are fake (avatars and map titles will
+not load). Make sure `GUILD_ID` in your `.env` is the server id the script prints.
+
 ## Settings in the bot's `.env`
 
 - `WEB_CACHE_SECONDS` (default 60): how long results are reused.
