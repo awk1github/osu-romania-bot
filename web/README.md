@@ -49,3 +49,9 @@ shows the table.
 - `dev_server.py`: the local preview (not deployed).
 - `assets/app.js`: all the logic. Values from the API are inserted as text,
   never as HTML.
+
+## Design notes
+
+- Identity: Brâncuși's Endless Column (the rhombus mark, and the rhombi on the top-4 places) and the cross-stitch band of Romanian folk embroidery along the top. Colours come from the flag (cobalt, saffron, red).
+- Fonts (Young Serif, Fira Sans) are self-hosted as subset WOFF files in `assets/fonts/`, so the site loads nothing from third parties. Both are SIL OFL; the licence texts sit next to the files.
+- Language: Romanian by default for Romanian browsers, English otherwise; the RO/EN button remembers the choice. All strings live in `TEXT` in `assets/app.js`.
