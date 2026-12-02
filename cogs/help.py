@@ -29,6 +29,7 @@ PAGES: dict[str, tuple[str, str, str, list[tuple[str, str]]]] = {
                 "🗺️ Beatmaps & chat shortcuts\n"
                 "🏟️ Tournaments (everyone)\n"
                 "📊 Tournament stats hub\n"
+                "🏅 Tournament circuit\n"
                 "🛠️ Tournament staff & admins\n"
                 "🔔 Automatic features\n"
                 "🛡️ Moderation\n"
@@ -169,6 +170,35 @@ PAGES: dict[str, tuple[str, str, str, list[tuple[str, str]]]] = {
                 "• **Tiers**: Bronze 1 → Grandmaster, set by percentile among "
                 "established Romanian players.\n"
                 "• **Match cost**: 2/(n+2) · Σ (score / map average)."
+            )),
+        ],
+    ),
+    "circuit": (
+        "🏅", "Tournament circuit",
+        "Players earn points in tournaments during a season; the best of "
+        "every rank category meet in a final. Points are calculated by the "
+        "bot from the stored tournaments.",
+        [
+            ("Everyone", (
+                "`/circuit rules` — How points are earned\n"
+                "`/circuit standings [category]` — The table\n"
+                "`/circuit player [member]` — A player's points by rule, "
+                "with a file listing every point and its match link\n"
+                "`/circuit todo` — Tournaments missing information"
+            )),
+            ("Staff of a bracket / admins", (
+                "`/circuit staff-add` / `staff-remove` — Referee, mappooler, "
+                "caster, streamer, playtester, host (you cannot give "
+                "yourself points)\n"
+                "`/circuit tournament` — Counts or not, multiplier, "
+                "qualifier size\n"
+                "`/circuit round` — Set the round a player reached"
+            )),
+            ("Administrator", (
+                "`/circuit adjust` — Points by hand (with a reason)\n"
+                "`/circuit lock` / `set-category` — Rank categories\n"
+                "`/circuit mappers` — Look up pool mappers\n"
+                "`/circuit export` — CSV for Google Sheets"
             )),
         ],
     ),

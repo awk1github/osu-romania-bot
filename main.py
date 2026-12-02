@@ -35,6 +35,7 @@ class OsuRomania(commands.Bot):
             "cogs.county",
             "cogs.help",
             "cogs.tournaments",
+            "cogs.circuit",
             "cogs.osu.profile",
             "cogs.osu.scores",
             "cogs.osu.leaderboard",

@@ -319,6 +319,63 @@ CREATE TABLE IF NOT EXISTS tournament_pool_info (
     label TEXT
 );
 
+-- The circuit (utils/circuit.py): per-tournament settings, staff roles,
+-- manual adjustments, rounds entered by hand, the category each player
+-- was locked into for the season, and the mappers of pool maps.
+CREATE TABLE IF NOT EXISTS circuit_tournaments (
+    tournament_id INTEGER PRIMARY KEY
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    counts INTEGER NOT NULL DEFAULT 1,
+    multiplier REAL NOT NULL DEFAULT 1,
+    has_qualifiers INTEGER,
+    qualifier_players INTEGER,
+    bracket_slots INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS circuit_staff (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tournament_id INTEGER NOT NULL
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    osu_id INTEGER NOT NULL,
+    osu_username TEXT NOT NULL,
+    role TEXT NOT NULL,
+    added_by INTEGER,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (tournament_id, osu_id, role)
+);
+
+CREATE TABLE IF NOT EXISTS circuit_adjustments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    season TEXT NOT NULL,
+    osu_id INTEGER NOT NULL,
+    osu_username TEXT NOT NULL,
+    points REAL NOT NULL,
+    reason TEXT,
+    added_by INTEGER,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS circuit_rounds (
+    tournament_id INTEGER NOT NULL
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    osu_id INTEGER NOT NULL,
+    round TEXT NOT NULL,
+    PRIMARY KEY (tournament_id, osu_id)
+);
+
+CREATE TABLE IF NOT EXISTS circuit_players (
+    season TEXT NOT NULL,
+    osu_id INTEGER NOT NULL,
+    rank_at_lock INTEGER,
+    category TEXT NOT NULL,
+    PRIMARY KEY (season, osu_id)
+);
+
+CREATE TABLE IF NOT EXISTS circuit_creators (
+    beatmap_id INTEGER PRIMARY KEY,
+    creator_ids TEXT NOT NULL
+);
+
 -- The channel where matches are announced and followed live.
 CREATE TABLE IF NOT EXISTS guild_feed (
     guild_id INTEGER PRIMARY KEY,
