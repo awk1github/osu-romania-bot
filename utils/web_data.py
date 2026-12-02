@@ -294,7 +294,8 @@ def tournament(guild_id: int, tournament_id: int) -> dict[str, Any] | None:
             (tournament_id,),
         ).fetchall()
         flag = conn.execute(
-            "SELECT counts FROM circuit_tournaments WHERE tournament_id = ?",
+            "SELECT counts, multiplier, bracket_slots, qualifier_players FROM circuit_tournaments "
+            "WHERE tournament_id = ?",
             (tournament_id,),
         ).fetchone()
 
@@ -319,6 +320,12 @@ def tournament(guild_id: int, tournament_id: int) -> dict[str, Any] | None:
         "winner_players": wiki.winner_players,
         "runner_up_players": wiki.runner_up_players,
         "counts_for_circuit": bool(flag["counts"]) if flag else True,
+        "circuit": {
+            "counts": bool(flag["counts"]) if flag else True,
+            "multiplier": flag["multiplier"] if flag else 1,
+            "bracket_slots": flag["bracket_slots"] if flag else None,
+            "qualifier_players": flag["qualifier_players"] if flag else None,
+        },
         "matches_total": wiki.matches,
         "maps_total": wiki.maps,
         "stages": [{"stage": a, "matches": b} for a, b in wiki.stages],

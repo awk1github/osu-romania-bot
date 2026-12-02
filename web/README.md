@@ -35,27 +35,36 @@ button in the top right switches between dark and light.
 Check: `https://your-subdomain/api/v1/circuit` shows JSON, and the site
 shows the table.
 
-## Settings in the bot's `.env` (all optional)
+## Settings in the bot's `.env`
 
 - `WEB_CACHE_SECONDS` (default 60): how long results are reused.
-- `WEB_ALLOW_ORIGIN` (default `*`): the CORS header, only needed if the site
-  is ever served from another domain than the API.
+- `WEB_ALLOW_ORIGIN` (default `*`): CORS header, only if the site is served from another domain than the API.
+- Editing from the site (all four are needed, otherwise the login button stays hidden):
+  `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` (Discord developer portal, OAuth2; add the redirect
+  `<WEB_PUBLIC_URL>/api/v1/auth/callback`), `WEB_SESSION_SECRET` (any long random text), `WEB_PUBLIC_URL`
+  (e.g. `https://osuro.alphara.art`; for a local test `http://localhost:8000`).
+- `WEB_EDITOR_ROLE_IDS`: comma-separated role ids that may edit besides server administrators.
+- `WEB_STAFF_ROLE_IDS`: roles shown on the staff list (default: the tournament staff role).
+
+Who can edit is checked on every request against the live Discord roles; changes are limited to the
+fields the forms offer.
+
+## Community links
+
+`assets/config.js` holds the Discord invite, the YouTube channel, the GitHub page and any extra
+buttons. An empty address hides that button.
 
 ## Files
 
-- `index.html`: home (numbers, top players, latest tournaments, season).
-- `leaderboard.html`: skill-rating leaderboard (search, tier filter, sortable).
-- `player.html?id=<osu id>`: profile: rating, best scores, tournaments, circuit points and ledger.
-- `tournaments.html` and `tournament.html?id=<id>`: all tournaments; one tournament with lineup, matches and links.
-- `circuit.html`, `rules.html`: circuit standings and rules.
-- `stats.html`: scene statistics.
-API routes added for these: `/api/v1/leaderboard`, `/player/{id}`, `/tournaments/{id}`, `/stats`.
-- `dev_server.py`: the local preview (not deployed).
-- `assets/app.js`: all the logic. Values from the API are inserted as text,
-  never as HTML.
+- Pages: `index.html` (home), `news.html`, `circuit.html` (circuit hub), `standings.html`, `rules.html`,
+  `leaderboard.html`, `player.html?id=`, `tournaments.html`, `tournament.html?id=` (editors see an edit panel),
+  `mappools.html`, `mappool.html?id=`, `stats.html` (scene and server tabs), `docs.html`, `about.html`.
+- `assets/core.js`: language, texts, helpers, API calls. `assets/texts.js`: further texts and the docs (RO/EN).
+  `assets/chrome.js`: header, login, footer. `assets/pages.js`: every page. Values from the API are inserted as text, never as HTML.
+- `dev_server.py`: local preview with demo data and a fake login (`python web/dev_server.py`; `--api URL` forwards to the real bot).
 
 ## Design notes
 
 - Neutral, quiet interface (dark and light). The Romanian identity is only the club logo and a thin tricolour stripe above the header.
 - Font: Fira Sans, self-hosted as subset WOFF files in `assets/fonts/` (SIL OFL, licence text next to them), so the site loads nothing from third parties.
-- Language: Romanian for Romanian browsers, English otherwise; the RO/EN button remembers the choice. Every string lives in `TEXT` in `assets/app.js`; the per-event sentences the bot sends in English are translated by `detail()` in the same file, so if you change a `detail=` text in `utils/circuit.py`, update `detail()` too.
+- Language: Romanian for Romanian browsers, English otherwise; the RO/EN button remembers the choice. Every string lives in `TEXT` in `assets/core.js` and `assets/texts.js`; the per-event sentences the bot sends in English are translated by `detail()` in `core.js`, so if you change a `detail=` text in `utils/circuit.py`, update `detail()` too.

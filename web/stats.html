@@ -4,22 +4,23 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>osu!Romania</title>
-<meta name="description" content="osu!Romania: ratings, circuit standings and history of the Romanian osu! tournament scene.">
+<meta name="description" content="osu!Romania: the Romanian osu! community, its tournament circuit, ratings and history.">
 <link rel="icon" href="assets/icon.png" type="image/png">
 <link rel="apple-touch-icon" href="assets/icon.png">
 <link rel="stylesheet" href="assets/style.css">
 </head>
 <body data-page="stats">
 <div class="band" aria-hidden="true"></div>
-<header class="site"><div class="wrap">
-<a class="brand" href="index.html" aria-label="osu!Romania"><img src="assets/logo.png" alt="" width="32" height="32"><span>osu!Romania</span></a>
-<nav><a href="index.html" data-i18n="nav_home">Home</a><a href="leaderboard.html" data-i18n="nav_leaderboard">Leaderboard</a><a href="circuit.html" data-i18n="nav_circuit">Circuit</a><a href="tournaments.html" data-i18n="nav_tournaments">Tournaments</a><a href="stats.html" aria-current="page" data-i18n="nav_stats">Stats</a></nav>
-</div></header>
+<header class="site" id="site-header"></header>
 <main><div class="wrap">
 <div class="top"><div><h1 data-i18n="nav_stats">x</h1><p class="sub" data-i18n="sub_stats"></p></div></div>
 <div id="app"><div class="panel empty"><span data-i18n="loading">Loading…</span></div></div>
 </div></main>
-<footer><div class="wrap"><span data-i18n="footer">osu!Romania · a community project</span><span id="stamp"></span></div></footer>
-<script src="assets/app.js"></script>
+<footer id="site-footer"></footer>
+<script src="assets/config.js"></script>
+<script src="assets/core.js"></script>
+<script src="assets/texts.js"></script>
+<script src="assets/chrome.js"></script>
+<script src="assets/pages.js"></script>
 </body>
 </html>

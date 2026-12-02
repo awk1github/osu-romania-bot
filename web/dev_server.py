@@ -4,7 +4,7 @@ Look at the website on your own computer, without the bot or a server.
 
     python web/dev_server.py                      # demo data, http://localhost:8000
     python web/dev_server.py --port 9000
-    python web/dev_server.py --api http://localhost:8085   # a running bot's real data
+    python web/dev_server.py --api http://localhost:8085   # a running bot's real data (login works too, see README)
 
 The demo data is made up (invented players, tournaments and matches); it
 only exists to show how every page looks with a full table. Needs nothing
@@ -18,7 +18,9 @@ import json
 import random
 import sys
 import types
+import http.client
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -275,7 +277,7 @@ def tournament_detail(data: dict, tid: int) -> dict | None:
         "description": "A made-up tournament used to preview this page. Single elimination after a qualifier stage; double picks, NoMod to TieBreaker.",
         "host": rnd.choice(NAMES), "links": [{"label": "Challonge", "url": "https://challonge.com/"}],
         "winner": t["winner"], "runner_up": rnd.choice(NAMES) if t["winner"] else None, "winner_players": [], "runner_up_players": [],
-        "counts_for_circuit": tid % 7 != 0, "matches_total": len(matches), "maps_total": len(matches) * 9,
+        "counts_for_circuit": tid % 7 != 0, "circuit": {"counts": tid % 7 != 0, "multiplier": 1, "bracket_slots": 32, "qualifier_players": None}, "matches_total": len(matches), "maps_total": len(matches) * 9,
         "stages": [], "siblings": [{"name": "Delta Cup #2 (Open)", "division": "Open", "winner": "Wren"}] if tid % 3 == 0 else [],
         "participants": [{"osu_id": pid, "name": p[0], "team": None, "round": rnd.choice(STAGES[1:]), "placement": 1 if i == 0 else 2 if i == 1 else None}
                          for i, (pid, p) in enumerate(people)],
@@ -288,6 +290,11 @@ def stats_payload(data: dict) -> dict:
 
     return {
         "totals": {"tournaments": 431, "finished": 420, "matches": 5120, "maps": 41230, "players": 760},
+        "recent_matches": [
+            {"tournament_id": 1, "tournament": "Black Sea Invitational #4", "stage": "Round of 16", "team_a": r["name"], "team_b": board[i + 1]["name"],
+             "points_a": 6 - i % 3, "points_b": i % 3 + 1, "played_at": f"2026-11-{28 - i:02d}T18:00:00+00:00", "url": f"https://osu.ppy.sh/community/matches/{1000 + i}"}
+            for i, r in enumerate(board[:6])
+        ],
         "by_year": [{"year": str(y), "tournaments": n} for y, n in zip(range(2019, 2027), (18, 41, 58, 66, 72, 80, 64, 32))],
         "by_format": [{"team_size": 1, "tournaments": 330}, {"team_size": 2, "tournaments": 62}, {"team_size": 3, "tournaments": 22}, {"team_size": 4, "tournaments": 17}],
         "most_active": [{"osu_id": r["osu_id"], "name": r["name"], "tournaments": 60 - i * 4} for i, r in enumerate(board[:10])],
@@ -296,8 +303,82 @@ def stats_payload(data: dict) -> dict:
     }
 
 
+DEMO = {"news": [], "edits": {}}
+
+
+def seed_demo_state(data: dict) -> None:
+    now = datetime.now(timezone.utc)
+    DEMO["news"] = [
+        {"id": 3, "title": "Circuitul osu!Romania: Sezonul 1 începe pe 1 ianuarie", "pinned": True, "author": "Staff",
+         "body": "Regulamentul este gata. Primii 4 din fiecare categorie joacă finala la sfârșitul sezonului.\nToate turneele contează, iar punctele se calculează automat din meciurile stocate.",
+         "created_at": (now - timedelta(days=2)).isoformat(timespec="seconds"), "updated_at": None},
+        {"id": 2, "title": "Site-ul nou este online", "pinned": False, "author": "awk",
+         "body": "Clasamentul de rating, profilurile jucătorilor, pagini pentru fiecare turneu și mappool-uri. Spuneți-ne ce lipsește.",
+         "created_at": (now - timedelta(days=6)).isoformat(timespec="seconds"), "updated_at": None},
+        {"id": 1, "title": "Turneu nou: Carpathian Cup", "pinned": False, "author": "Staff",
+         "body": "Înscrierile sunt deschise pentru toate rangurile de 4 digit.", "created_at": (now - timedelta(days=15)).isoformat(timespec="seconds"), "updated_at": None},
+    ]
+
+
+def mappool_index_payload(data: dict) -> dict:
+    return {"pools": [{"id": t["id"], "name": t["name"], "format": t["format"], "date": t["date"], "maps": 14 + t["id"] % 9,
+                       "stages": 3 + t["id"] % 3, "label": "Week %d" % (t["id"] % 20) if t["id"] % 5 == 0 else None}
+                      for t in data["tournaments"][3:20]],
+            "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+
+
+def mappool_payload(data: dict, tid: int) -> dict | None:
+    t = next((x for x in data["tournaments"] if x["id"] == tid), None)
+
+    if not t:
+        return None
+
+    rnd = random.Random(tid)
+    names = ["Harumachi Clover", "Freedom Dive", "Blue Zenith", "Galaxy Collapse", "Aleph-0", "Sidetracked Day", "Angel Dust", "Remote Control"]
+    maps, n = [], 0
+
+    for stage in ("Qualifiers", "Round of 16", "Quarterfinals"):
+        for slot in ("NM1", "NM2", "HD1", "HR1", "DT1", "FM1", "TB"):
+            n += 1
+            bid = 1000000 + rnd.randint(1, 4000000)
+            maps.append({"stage": stage, "slot": slot, "beatmap_id": bid, "url": f"https://osu.ppy.sh/beatmaps/{bid}",
+                         "title": f"{rnd.choice(names)} - {rnd.choice(names)} [{rnd.choice(['Insane', 'Extra', 'Hyper'])}]"})
+
+    return {"id": t["id"], "name": t["name"], "format": t["format"], "date": t["date"], "forum_url": t["forum_url"],
+            "label": None, "maps": maps, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+
+
+def server_payload() -> dict:
+    today = datetime.now(timezone.utc).date()
+    rnd = random.Random(5)
+
+    return {
+        "name": "osu!Romania", "members": 2214, "humans": 2190, "text_channels": 38, "voice_channels": 9, "roles": 41,
+        "boosts": 14, "boost_level": 3, "created_at": "2020-04-17", "icon": None, "linked_accounts": 812,
+        "rank_buckets": [{"label": "1 - 999", "players": 12}, {"label": "1,000 - 9,999", "players": 96},
+                         {"label": "10,000 - 99,999", "players": 410}, {"label": "100,000+", "players": 294}],
+        "counties": [{"name": n, "players": 90 - i * 7} for i, n in enumerate(["București", "Cluj", "Iași", "Timiș", "Brașov", "Constanța", "Dolj", "Sibiu"])],
+        "messages_by_day": [{"day": (today - timedelta(days=29 - i)).isoformat(), "messages": rnd.randint(120, 900)} for i in range(30)],
+        "messages_30d": 15210,
+        "top_channels": [{"name": n, "messages": 4000 - i * 450} for i, n in enumerate(["general", "osu-chat", "tournament-hub", "memes", "lft", "replays"])],
+        "tracking_since": (today - timedelta(days=29)).isoformat(),
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+
+
+def staff_payload() -> dict:
+    return {"groups": [
+        {"role": "Administrator", "people": [{"name": "awk", "avatar": "", "osu_id": 2, "osu_name": "awk"}]},
+        {"role": "Tournament staff", "people": [{"name": n, "avatar": "", "osu_id": 1000 + i, "osu_name": n} for i, n in enumerate(["Wren", "Aurelian", "Dora", "Teo"])]},
+        {"role": "Moderator", "people": [{"name": n, "avatar": "", "osu_id": None, "osu_name": None} for n in ["Radu", "Ilinca"]]},
+    ], "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+
+
 def make_handler(api: str | None):
     data = None if api else demo()
+
+    if data:
+        seed_demo_state(data)
 
     class Handler(SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
@@ -312,29 +393,126 @@ def make_handler(api: str | None):
             self.end_headers()
             self.wfile.write(body)
 
+        def logged_in(self) -> bool:
+            return "osuro_demo=1" in (self.headers.get("Cookie") or "")
+
+        def read_body(self) -> bytes:
+            return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+
+        def proxy(self, method: str) -> None:
+            """Send the request to a running bot and relay its answer (cookies and redirects too)."""
+            target = urllib.parse.urlparse(api)
+            conn = http.client.HTTPConnection(target.hostname, target.port or 80, timeout=180)
+            headers = {k: v for k, v in self.headers.items() if k.lower() in ("cookie", "content-type", "origin")}
+            body = self.read_body() if method in ("POST", "PUT", "DELETE") else None
+            try:
+                conn.request(method, self.path, body=body, headers=headers)
+                reply = conn.getresponse()
+                payload = reply.read()
+                self.send_response(reply.status)
+                for key, value in reply.getheaders():
+                    if key.lower() in ("content-type", "location", "set-cookie", "cache-control"):
+                        self.send_header(key, value)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            except OSError as error:
+                self.send_json({"error": f"bot not reachable: {error}"}, 502)
+
+        def do_POST(self) -> None:
+            self.mutate("POST")
+
+        def do_PUT(self) -> None:
+            self.mutate("PUT")
+
+        def do_DELETE(self) -> None:
+            self.mutate("DELETE")
+
+        def mutate(self, method: str) -> None:
+            if not self.path.startswith("/api/v1/"):
+                return self.send_json({"error": "no"}, 405)
+
+            if api:
+                return self.proxy(method)
+
+            route = self.path.split("?")[0].rstrip("/")
+            raw = self.read_body()
+
+            if route == "/api/v1/auth/logout":
+                self.send_response(200)
+                self.send_header("Set-Cookie", "osuro_demo=; Path=/; Max-Age=0")
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "11")
+                self.end_headers()
+                return self.wfile.write(b'{"ok":true}')
+
+            if not self.logged_in():
+                return self.send_json({"error": "log in first"}, 401)
+
+            try:
+                body = json.loads(raw or b"{}")
+            except ValueError:
+                return self.send_json({"error": "bad request"}, 400)
+
+            if route == "/api/v1/admin/news" and method == "POST":
+                title, text = str(body.get("title", "")).strip(), str(body.get("body", "")).strip()
+                if not 3 <= len(title) <= 120 or not 1 <= len(text) <= 4000:
+                    return self.send_json({"error": "The title must be 3-120 characters and the text 1-4000."}, 400)
+                nid = max([n["id"] for n in DEMO["news"]] + [0]) + 1
+                DEMO["news"].insert(0, {"id": nid, "title": title, "body": text, "pinned": bool(body.get("pinned")), "author": "You (demo)",
+                                        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "updated_at": None})
+                return self.send_json({"ok": True, "id": nid})
+
+            if route.startswith("/api/v1/admin/news/"):
+                nid = int(route.rsplit("/", 1)[1])
+                found = next((n for n in DEMO["news"] if n["id"] == nid), None)
+                if not found:
+                    return self.send_json({"error": "unknown post"}, 404)
+                if method == "DELETE":
+                    DEMO["news"].remove(found)
+                else:
+                    found.update(title=str(body.get("title", "")).strip(), body=str(body.get("body", "")).strip(), pinned=bool(body.get("pinned")))
+                return self.send_json({"ok": True})
+
+            if route.startswith("/api/v1/admin/tournaments/"):
+                tid = int(route.rsplit("/", 1)[1])
+                t = next((x for x in data["tournaments"] if x["id"] == tid), None)
+                if not t:
+                    return self.send_json({"error": "unknown tournament"}, 404)
+                for key in ("name", "status", "forum_url"):
+                    if body.get(key):
+                        t[key] = body[key]
+                DEMO["edits"].setdefault(tid, {}).update({k: body[k] for k in ("description", "host", "winner", "runner_up") if k in body})
+                if body.get("winner"):
+                    t["winner"] = body["winner"]
+                return self.send_json({"ok": True, "changes": ["saved (demo data, resets on restart)"]})
+
+            self.send_json({"error": "unknown route"}, 404)
+
         def do_GET(self) -> None:
             path = self.path
 
             if not path.startswith("/api/v1/"):
                 return super().do_GET()
 
-            if api:  # pass through to a running bot
-                try:
-                    with urllib.request.urlopen(api.rstrip("/") + path, timeout=30) as reply:
-                        body = reply.read()
-                        self.send_response(reply.status)
-                        self.send_header("Content-Type", "application/json")
-                        self.send_header("Content-Length", str(len(body)))
-                        self.end_headers()
-                        self.wfile.write(body)
-                except urllib.error.HTTPError as error:
-                    self.send_json({"error": str(error)}, error.code)
-                except OSError as error:
-                    self.send_json({"error": f"bot not reachable: {error}"}, 502)
-
-                return
+            if api:
+                return self.proxy("GET")
 
             route = path.split("?")[0].rstrip("/")
+
+            if route == "/api/v1/auth/me":
+                if self.logged_in():
+                    return self.send_json({"enabled": True, "logged_in": True, "name": "You (demo)", "avatar": None, "can_edit": True})
+                return self.send_json({"enabled": True, "logged_in": False})
+
+            if route == "/api/v1/auth/login":
+                nxt = urllib.parse.parse_qs(urllib.parse.urlparse(path).query).get("next", ["/"])[0]
+                self.send_response(302)
+                self.send_header("Set-Cookie", "osuro_demo=1; Path=/; Max-Age=86400")
+                self.send_header("Location", nxt if nxt.startswith("/") and not nxt.startswith("//") else "/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
 
             if route == "/api/v1/circuit":
                 return self.send_json(data["overview"])
@@ -344,6 +522,22 @@ def make_handler(api: str | None):
 
             if route == "/api/v1/tournaments":
                 return self.send_json({"tournaments": data["tournaments"], "generated_at": data["overview"]["generated_at"]})
+
+            if route == "/api/v1/news":
+                return self.send_json({"news": sorted(DEMO["news"], key=lambda n: (n["pinned"], n["created_at"]), reverse=True), "generated_at": data["overview"]["generated_at"]})
+
+            if route == "/api/v1/mappools":
+                return self.send_json(mappool_index_payload(data))
+
+            if route.startswith("/api/v1/mappools/"):
+                payload = mappool_payload(data, int(route.rsplit("/", 1)[1]))
+                return self.send_json(payload or {"error": "unknown mappool"}, 200 if payload else 404)
+
+            if route == "/api/v1/server":
+                return self.send_json(server_payload())
+
+            if route == "/api/v1/staff":
+                return self.send_json(staff_payload())
 
             if route == "/api/v1/leaderboard":
                 return self.send_json(leaderboard_payload(data))
@@ -358,6 +552,9 @@ def make_handler(api: str | None):
                     number = -1
 
                 payload = skill_player(data, number) if "/player/" in route else tournament_detail(data, number)
+
+                if payload and "/tournaments/" in route:
+                    payload.update({k: v for k, v in DEMO["edits"].get(number, {}).items() if v is not None})
 
                 return self.send_json(payload or {"error": "not found"}, 200 if payload else 404)
 
