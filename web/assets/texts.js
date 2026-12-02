@@ -404,3 +404,6 @@ Object.assign(CIRCUIT.ro, {
 
 Object.assign(TEXT.en, { docs_commands_h: "Commands and features", docs_commands_sub: "The full reference, the same as /help in Discord. Command names are in English everywhere." });
 Object.assign(TEXT.ro, { docs_commands_h: "Comenzi și funcții", docs_commands_sub: "Referința completă, aceeași cu /help pe Discord. Numele comenzilor sunt în engleză peste tot." });
+
+Object.assign(TEXT.en, { finished_matches: "Finished matches", no_results_yet: "No finished matches yet.", matches_of_the_day: "Matches of the day" });
+Object.assign(TEXT.ro, { finished_matches: "Meciuri încheiate", no_results_yet: "Încă nu sunt meciuri încheiate.", matches_of_the_day: "Meciurile zilei" });

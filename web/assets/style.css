@@ -632,7 +632,35 @@ table.cmds code { font-size: 13.5px; overflow-wrap: anywhere; }
 .docnote p { margin: 4px 0 0; color: var(--muted); }
 @media (max-width: 640px) { table.cmds td:first-child { width: auto; } }
 
-/* the circuit pages: title and season card centred under the menu, like the overview */
-body[data-page="rules"] .top, body[data-page="standings"] .top, body[data-page="calendar"] .top, body[data-page="minicups"] .top { grid-template-columns: 1fr; justify-items: center; text-align: center; }
-body[data-page="rules"] .top .sub, body[data-page="standings"] .top .sub, body[data-page="calendar"] .top .sub, body[data-page="minicups"] .top .sub { margin-inline: auto; max-width: 60ch; }
-body[data-page="rules"] .season, body[data-page="standings"] .season { width: min(360px, 100%); }
+/* the menu buttons of the circuit: text centred (the header nav rule made them flex) */
+.subnav a { display: flex; align-items: center; justify-content: center; }
+
+/* shaped skeletons */
+.sk.pill { border-radius: 999px; }
+.sk-feat { padding: 26px 28px; display: grid; gap: 14px; margin-top: 14px; }
+.sk-chips { display: flex; gap: 8px; }
+.sk-spot-head { display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap; align-items: flex-end; }
+.sk-spot-title { display: grid; gap: 12px; }
+.sk-cd { display: flex; gap: 10px; }
+.skel .tiles .tile { display: grid; gap: 10px; }
+.skel .sgrid .person { display: flex; align-items: center; gap: 12px; }
+.skel .bars .bar { align-items: center; }
+.sk-calgrid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 1px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.sk-calgrid .sk { border-radius: 0; background: var(--panel); }
+.sk-calgrid .sk::after { opacity: .7; }
+
+/* calendar: days with matches stand out, open a popup */
+.cal-grid .day.has:not(.cup) { background: color-mix(in srgb, var(--cobalt) 11%, var(--panel)); box-shadow: inset 0 3px 0 var(--cobalt); }
+.cal-grid .day.has:not(.cup):hover { background: color-mix(in srgb, var(--cobalt) 20%, var(--panel)); }
+.cal-grid .day.has .mcount { align-self: flex-start; background: var(--cobalt); color: #fff; font-weight: 700; font-size: 12.5px; padding: 3px 9px; border-radius: 999px; margin-top: auto; }
+.cal-grid .day.cup.has .mcount { background: var(--on-safran); color: var(--safran); opacity: 1; }
+.cal-grid .day.has .dn { color: var(--text); font-weight: 700; }
+.modal.wide { width: min(860px, 100%); }
+.daymatches { display: grid; gap: 10px; }
+.daymatches .mrow { border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); padding: 14px 18px; }
+.daymatches .mrow:last-child { border-bottom: 1px solid var(--line); }
+.daymatches .mrow.mini { border-color: var(--safran); }
+.mtime { display: grid; gap: 2px; } .mdate { font-size: 12.5px; font-weight: 500; }
+.mteams { font-size: 17px; }
+.more-btn { margin: 14px auto 0; display: block; }
+.cal-grid .day.empty-day { cursor: default; } .cal-grid .day.empty-day:hover { background: var(--panel); }

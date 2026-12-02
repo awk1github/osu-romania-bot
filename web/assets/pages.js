@@ -74,6 +74,19 @@ const skCards = (n = 3) => h("div", { class: "skel", "aria-busy": "true", "aria-
 const skArticle = () => h("div", { class: "skel", "aria-busy": "true", "aria-label": T.loading },
   sk("46%", "30px"), sk("100%", "13px"), sk("92%", "13px"), sk("80%", "13px"), h("div", { class: "panel sk-card" }, sk("30%", "16px"), sk("100%", "12px"), sk("100%", "12px")));
 const skBlock = (hgt = "140px") => h("div", { class: "skel", "aria-busy": "true", "aria-label": T.loading }, h("div", { class: "panel" }, sk("100%", hgt, "flat")));
+const skWrap = (...kids) => h("div", { class: "skel", "aria-busy": "true", "aria-label": T.loading }, kids);
+const skRows = (n = 5) => skWrap(h("div", { class: "panel" }, [...Array(n)].map((_, i) => h("div", { class: "sk-row" }, sk("30px", "30px", "round"), sk(`${40 + ((i * 13) % 30)}%`, "14px"), sk("12%", "14px")))));
+const skTiles = () => skWrap(h("div", { class: "tiles" }, [...Array(4)].map(() => h("div", { class: "tile" }, sk("55%", "26px"), sk("70%", "12px")))));
+const skNews = () => skWrap(
+  h("div", { class: "panel sk-feat" }, h("div", { class: "sk-chips" }, sk("70px", "22px", "pill"), sk("90px", "22px", "pill")), sk("62%", "28px"), sk("96%", "13px"), sk("84%", "13px"), sk("90px", "14px")),
+  h("div", { class: "mini-posts" }, [0, 1].map(() => h("div", { class: "panel sk-card" }, sk("80%", "16px"), sk("40%", "20px", "pill")))));
+const skSpot = () => skWrap(
+  h("div", { class: "sk-spot-head" }, h("div", { class: "sk-spot-title" }, sk("260px", "30px"), sk("320px", "13px")), h("div", { class: "sk-cd" }, [...Array(4)].map(() => sk("66px", "70px")))),
+  sk("100%", "34px"), sk("180px", "20px"), skRows(4).firstChild);
+const skStaff = () => skWrap(sk("120px", "20px"), h("div", { class: "sgrid" }, [...Array(6)].map(() => h("div", { class: "person" }, sk("40px", "40px", "round"), sk("90px", "14px")))));
+const skBars = () => skWrap(h("div", { class: "panel bars" }, [...Array(5)].map((_, i) => h("div", { class: "bar" }, sk("70px", "13px"), sk(`${90 - i * 14}%`, "10px"), sk("30px", "13px")))));
+const skCal = () => skWrap(h("div", { class: "cal-bar" }, sk("150px", "32px"), sk("180px", "26px"), sk("130px", "22px")),
+  h("div", { class: "sk-calgrid" }, [...Array(35)].map(() => sk("100%", "100px", "flat"))));
 
 // ------------------------------------------------------------- shared bits
 const TIER_NAMES = ["Bronze", "Silver", "Gold", "Platinum", "Diamond", "Master", "Grandmaster"];
@@ -349,13 +362,14 @@ const dayNames = () => new Intl.DateTimeFormat(LANG === "ro" ? "ro-RO" : "en-GB"
 const until = (date) => { const a = new Date(); a.setHours(0, 0, 0, 0); const b = new Date(date); b.setHours(0, 0, 0, 0); return T.in_days(Math.round((b - a) / 86400000)); };
 
 // one match of the schedule or of the results, in a row
-function matchRow(m) {
+function matchRow(m, withDate = false) {
   const clock = new Intl.DateTimeFormat(LANG === "ro" ? "ro-RO" : "en-GB", { hour: "2-digit", minute: "2-digit" });
   const stream = isHttps(m.stream) ? h("a", { class: "match", href: m.stream, target: "_blank", rel: "noopener" }, T.watch, external()) : null;
   const url = safeUrl(m.url);
   const score = m.result ? h("b", { class: "mscore", text: `${m.points1 ?? "–"} : ${m.points2 ?? "–"}` }) : h("span", { class: "mvs", text: "vs" });
   return h("div", { class: "mrow" + (m.mini ? " mini" : "") },
-    h("div", { class: "mtime", text: m.result ? T.result : m.has_time === false ? T.tba : clock.format(m.at) }),
+    h("div", { class: "mtime" }, withDate ? h("span", { class: "mdate", text: new Intl.DateTimeFormat(LANG === "ro" ? "ro-RO" : "en-GB", { day: "numeric", month: "short" }).format(m.at).replace(".", "") }) : null,
+      h("span", { text: m.has_time === false ? T.tba : clock.format(m.at) })),
     h("div", { class: "mmain" },
       h("div", { class: "mteams" }, h("span", { text: m.team1 || "TBD" }), score, h("span", { text: m.team2 || "TBD" })),
       h("div", { class: "msub muted" }, tournamentLink({ id: m.tournament_id, name: m.tournament }), m.stage ? ` · ${stageName(m.stage)}` : "", stream ? [" · ", stream] : null,
@@ -378,7 +392,7 @@ function miniBanner(cup) {
 async function calendarPage() {
   addCircuitNav("calendar");
   const root = $("#app");
-  paint(root, skBlock("420px"));
+  paint(root, skCal());
   let tl, sc, rules = null;
   try { [tl, sc, rules] = await Promise.all([load("/tournaments"), load("/schedule").catch(() => ({ upcoming: [], results: [] })), load("/circuit/rules").catch(() => null)]); } catch (e) { return fail(root, T.err_tournaments, e); }
   footerStamp(tl.generated_at);
@@ -394,7 +408,7 @@ async function calendarPage() {
   const todayKey = ymd(new Date());
   const nextCup = cups.filter((c) => (c.status === "registration" || c.status === "ongoing") && ymd(new Date(c.date)) >= todayKey).sort((a, b) => String(a.date).localeCompare(String(b.date)))[0];
 
-  let year, month, selected = null, miniOnly = false;
+  let year, month, miniOnly = false, upShown = 8, doneShown = 10;
   { const t = new Date(); year = t.getFullYear(); month = t.getMonth(); }
 
   const fmtMonth = new Intl.DateTimeFormat(LANG === "ro" ? "ro-RO" : "en-GB", { month: "long", year: "numeric" });
@@ -404,12 +418,20 @@ async function calendarPage() {
   const next = h("button", { class: "btn small", type: "button", "aria-label": "›", text: "›" });
   const now = h("button", { class: "btn small", type: "button", text: T.today });
   const mini = h("input", { type: "checkbox" });
-  const grid = h("div"), list = h("div");
+  const grid = h("div"), upBox = h("div"), doneBox = h("div");
   paint(root, nextCup ? miniBanner(nextCup) : null,
-    h("div", { class: "cal-bar" }, h("div", { class: "cal-nav" }, prev, now, next), title, h("label", { class: "check" }, mini, T.mini_only)), grid, h("p", { class: "note", text: T.tz_note }), list);
+    h("div", { class: "cal-bar" }, h("div", { class: "cal-nav" }, prev, now, next), title, h("label", { class: "check" }, mini, T.mini_only)), grid, h("p", { class: "note", text: T.tz_note }),
+    h("h2", { text: T.upcoming_matches }), upBox, h("h2", { text: T.finished_matches }), doneBox);
 
   const inSeason = (k) => rules && k >= rules.season.start && k <= rules.season.end;
   const visible = (k) => (byDay.get(k) || []).filter((m) => !miniOnly || m.mini);
+
+  function openDay(k, opener) {
+    const [y, mo, d] = k.split("-").map(Number), rows = visible(k), cup = cupDays.get(k);
+    openModal({ kicker: T.matches_of_the_day, title: dayNames().format(new Date(y, mo - 1, d)), wide: true, opener,
+      chips: [cup ? h("span", { class: "chip hot", text: `${T.mini_tag_big} · ${cup.name}` }) : null, h("span", { class: "chip", text: T.n_matches(rows.length) })],
+      body: rows.length ? h("div", { class: "daymatches" }, rows.map((m) => matchRow(m, true))) : h("p", { class: "muted", text: T.no_matches_day }) });
+  }
 
   function draw() {
     title.textContent = fmtMonth.format(new Date(year, month, 1));
@@ -417,41 +439,32 @@ async function calendarPage() {
     const cells = [];
     for (let i = 0; i < lead; i++) cells.push(h("div", { class: "day pad" }));
     for (let n = 1; n <= days; n++) {
-      const k = ymd(new Date(year, month, n)), here = visible(k), cup = cupDays.get(k);
-      const cls = "day" + (k === todayKey ? " today" : "") + (inSeason(k) ? " season" : "") + (cup ? " cup" : "") + (k === selected ? " picked" : "") + (here.length || cup ? "" : " empty-day");
-      cells.push(h("button", { class: cls, type: "button", "aria-pressed": k === selected, onclick: () => { selected = selected === k ? null : k; draw(); drawList(); } },
+      const k = ymd(new Date(year, month, n)), here = visible(k), cup = cupDays.get(k), clickable = here.length || cup;
+      const cls = "day" + (k === todayKey ? " today" : "") + (inSeason(k) ? " season" : "") + (cup ? " cup" : "") + (here.length ? " has" : "") + (clickable ? "" : " empty-day");
+      const cell = h(clickable ? "button" : "div", { class: cls, type: clickable ? "button" : null, "aria-label": clickable ? `${n} · ${T.n_matches(here.length)}` : null },
         h("span", { class: "dn", text: n }),
         cup ? h("span", { class: "cup-mark", text: T.mini_tag_big }) : null,
-        here.length ? h("span", { class: "mcount", text: T.n_matches(here.length) }) : null));
+        here.length ? h("span", { class: "mcount", text: T.n_matches(here.length) }) : null);
+      if (clickable) cell.addEventListener("click", (e) => openDay(k, e.currentTarget));
+      cells.push(cell);
     }
     paint(grid, h("div", { class: "cal-grid" }, weekdays.map((w) => h("div", { class: "wd", text: w })), cells),
       rules ? h("p", { class: "note", text: `${T.season(rules.season.name)}: ${shortDate(rules.season.start)} – ${shortDate(rules.season.end, true)}` }) : null);
   }
-  function drawList() {
-    const fmtDay = dayNames();
-    let rows, heading;
-    if (selected) {
-      const [y, m, d] = selected.split("-").map(Number);
-      rows = visible(selected); heading = T.matches_on(fmtDay.format(new Date(y, m - 1, d)));
-    } else {
-      const from = new Date(); from.setHours(0, 0, 0, 0);
-      rows = matches.filter((m) => !m.result && m.at >= from && (!miniOnly || m.mini)).slice(0, 30); heading = T.upcoming_matches;
-    }
-    const groups = new Map();
-    for (const m of rows) { const k = ymd(m.at); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(m); }
-    paint(list,
-      h("div", { class: "list-head" }, h("h2", { text: heading }), selected ? h("button", { class: "btn small", type: "button", text: T.clear_day, onclick: () => { selected = null; draw(); drawList(); } }) : null),
-      rows.length ? [...groups.entries()].map(([k, items]) => h("div", { class: "mday" },
-        selected ? null : h("h3", { text: fmtDay.format(items[0].at) }),
-        cupDays.has(k) ? h("div", { class: "cup-strip" }, h("b", { text: T.mini_tag_big }), h("span", { text: cupDays.get(k).name })) : null,
-        h("div", { class: "panel" }, items.map(matchRow))))
-        : h("div", { class: "panel empty", text: selected ? T.no_matches_day : T.no_matches_soon }));
+  const more = (shown, total, bump) => (total > shown ? h("button", { class: "btn more-btn", type: "button", text: `${T.show_more} (${total - shown})`, onclick: bump }) : null);
+  function drawLists() {
+    const from = new Date(); from.setHours(0, 0, 0, 0);
+    const up = matches.filter((m) => !m.result && m.at >= from && (!miniOnly || m.mini));
+    const done = matches.filter((m) => m.result && (!miniOnly || m.mini)).reverse();
+    const block = (rows, shown, empty) => (rows.length ? h("div", { class: "panel" }, rows.slice(0, shown).map((m) => matchRow(m, true))) : h("div", { class: "panel empty", text: empty }));
+    paint(upBox, block(up, upShown, T.no_matches_soon), more(upShown, up.length, () => { upShown += 10; drawLists(); }));
+    paint(doneBox, block(done, doneShown, T.no_results_yet), more(doneShown, done.length, () => { doneShown += 15; drawLists(); }));
   }
   const shift = (n) => { const t = new Date(year, month + n, 1); year = t.getFullYear(); month = t.getMonth(); draw(); };
   prev.onclick = () => shift(-1); next.onclick = () => shift(1);
-  now.onclick = () => { const t = new Date(); year = t.getFullYear(); month = t.getMonth(); selected = null; draw(); drawList(); };
-  mini.onchange = () => { miniOnly = mini.checked; draw(); drawList(); };
-  draw(); drawList();
+  now.onclick = () => { const t = new Date(); year = t.getFullYear(); month = t.getMonth(); draw(); };
+  mini.onchange = () => { miniOnly = mini.checked; upShown = 8; doneShown = 10; draw(); drawLists(); };
+  draw(); drawLists();
 }
 
 // ---------------------------------------------------------- mini cups page
@@ -477,7 +490,7 @@ async function minicupsPage() {
         h("section", { class: "art-sec" }, h("h2", { text: T.upcoming }), upBox),
         h("section", { class: "art-sec" }, h("h2", { text: T.past }), pastBox)),
       facts));
-  paint(upBox, skBlock("90px")); paint(pastBox, skBlock("90px"));
+  paint(upBox, skRows(3)); paint(pastBox, skRows(3));
   let d;
   try { d = await load("/tournaments"); } catch (e) { fail(upBox, T.err_tournaments, e); pastBox.replaceChildren(); return; }
   footerStamp(d.generated_at);
@@ -594,24 +607,27 @@ function closePost() {
   if (modalOpener && modalOpener.focus) modalOpener.focus();
   modalOpener = null;
 }
-function openPost(p, opener) {
+function openModal({ kicker, title, chips, body, hash, opener, wide }) {
   closePost();
   modalOpener = opener || document.activeElement;
-  const paras = String(p.body).split(/\n{1,}/).filter((x) => x.trim());
   const close = h("button", { class: "modal-x", type: "button", "aria-label": T.close, text: "×", onclick: closePost });
-  const box = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "post-modal-title" },
-    h("div", { class: "modal-top" }, h("span", { text: T.news_from_staff }), close),
+  const box = h("div", { class: "modal" + (wide ? " wide" : ""), role: "dialog", "aria-modal": "true", "aria-labelledby": "post-modal-title" },
+    h("div", { class: "modal-top" }, h("span", { text: kicker }), close),
     h("div", { class: "modal-body" },
-      h("h2", { id: "post-modal-title", text: p.title }),
-      h("div", { class: "chips" }, p.pinned ? h("span", { class: "chip hot", text: T.pinned }) : null,
-        h("span", { class: "chip", text: `${T.posted_by(p.author)} · ${ago(p.created_at)}` }), p.updated_at ? h("span", { class: "chip", text: T.edited }) : null),
-      h("hr"), paras.map((t) => h("p", {}, linkify(t)))));
+      h("h2", { id: "post-modal-title", text: title }), chips ? h("div", { class: "chips" }, chips) : null, h("hr"), body));
   const back = h("div", { id: "post-modal", class: "modal-back" }, box);
   back.addEventListener("mousedown", (e) => { if (e.target === back) closePost(); });
   document.body.append(back);
   document.body.classList.add("modal-open");
-  history.replaceState(null, "", `#post-${p.id}`);
+  if (hash) history.replaceState(null, "", hash);
   close.focus();
+}
+function openPost(p, opener) {
+  const paras = String(p.body).split(/\n{1,}/).filter((x) => x.trim());
+  openModal({ kicker: T.news_from_staff, title: p.title, opener, hash: `#post-${p.id}`,
+    chips: [p.pinned ? h("span", { class: "chip hot", text: T.pinned }) : null,
+      h("span", { class: "chip", text: `${T.posted_by(p.author)} · ${ago(p.created_at)}` }), p.updated_at ? h("span", { class: "chip", text: T.edited }) : null],
+    body: paras.map((t) => h("p", {}, linkify(t))) });
 }
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closePost();
@@ -756,14 +772,13 @@ async function homePage() {
         h("a", { class: "btn big ghost", href: "circuit.html", text: T.btn_circuit }))),
     h("a", { class: "scroll-hint", href: "#news" }, h("span", { text: T.hero_scroll }), icon("M6 9l6 6 6-6")));
 
-  const loading = () => skBlock("110px");
   const newsBox = h("div"), spBody = h("div"), topBox = h("div"), matchBox = h("div"), tourBox = h("div"), tilesBox = h("div"), staffBox = h("div");
-  [newsBox, spBody, topBox, matchBox, tourBox, tilesBox, staffBox].forEach((b) => b.append(loading()));
+  newsBox.append(skNews()); spBody.append(skSpot()); topBox.append(skRows(5)); matchBox.append(skRows(5)); tourBox.append(skRows(6)); tilesBox.append(skTiles()); staffBox.append(skStaff());
 
   const newsSec = h("section", { class: "block reveal", id: "news" }, h("div", { class: "wrap" },
     h("div", { class: "sec-head" }, h("div", {}, tx("T.news_h", "h2", { class: "bar" }), tx("T.news_sub", "p", { class: "muted" })), h("a", { class: "more-link", href: "news.html", text: T.all_news + " →" })), newsBox));
 
-  const preBox = h("div", {}, skBlock("120px"));
+  const preBox = h("div", {}, skRows(3));
   const spotlight = h("section", { class: "spotlight reveal" }, h("div", { class: "wrap" }, spBody));
 
   const features = h("section", { class: "block reveal" }, h("div", { class: "wrap" },
@@ -875,7 +890,7 @@ async function circuitHubPage() {
   const sec = (id, titlePath, ...kids) => h("section", { class: "art-sec", id }, tx(titlePath, "h2"), kids.flat());
   const paras = (path, list) => list.map((_, i) => tx(`${path}.${i}`, "p"));
   const calBox = h("div"), topBox = h("div");
-  [calBox, topBox].forEach((b) => b.append(skBlock("160px")));
+  calBox.append(skRows(4)); topBox.append(skRows(4));
   let seasonStart = null, standings = null;
   const drawTop = () => { if (!standings || !seasonStart) return; paint(topBox, seasonLive({ start: seasonStart }) && standings.categories.some((c) => c.players.length) ? topFour(standings) : h("p", { class: "muted", text: T.season_soon })); };
 
@@ -964,7 +979,7 @@ async function statsPage() {
       return b;
     }));
   }
-  async function show() { paint(body, skBlock("260px")); await (tab === "scene" ? scene() : serverTab()); }
+  async function show() { paint(body, skTiles(), skBars()); await (tab === "scene" ? scene() : serverTab()); }
   async function scene() {
     let d;
     try { d = await load("/stats"); } catch (e) { return fail(body, T.err_stats, e); }
@@ -1016,7 +1031,7 @@ async function docsPage() {
 
 async function aboutPage() {
   const root = $("#app");
-  const staffBox = h("div", {}, skBlock("120px"));
+  const staffBox = h("div", {}, skStaff());
   const links = communityLinks().concat(isHttps(CFG.github) ? [{ label: "GitHub", url: CFG.github }] : []);
   paint(root, h("div", { class: "doc" }, T.about_text.map((_, i) => tx(`T.about_text.${i}`, "p"))),
     h("h2", { text: T.community_h }),

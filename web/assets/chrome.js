@@ -63,7 +63,7 @@ function buildHeader() {
   paintTheme();
   const lang = h("button", { class: "theme lang", type: "button", text: LANG === "ro" ? "EN" : "RO", "aria-label": LANG === "ro" ? "Switch to English" : "Treci pe română", title: LANG === "ro" ? "Switch to English" : "Treci pe română" });
   lang.onclick = () => { try { localStorage.setItem("osuro-lang", LANG === "ro" ? "en" : "ro"); } catch {} location.reload(); };
-  const account = h("div", { class: "account", id: "account" });
+  const account = h("div", { class: "account", id: "account" }, h("i", { class: "sk", style: "width:76px;height:32px;border-radius:8px" }));
 
   slot.replaceChildren(h("div", { class: "wrap" },
     h("a", { class: "brand", href: "index.html", "aria-label": "osu!Romania" }, h("img", { src: "assets/logo.png", alt: "", width: 32, height: 32 }), h("span", { text: "osu!Romania" })),
@@ -73,6 +73,7 @@ function buildHeader() {
 }
 
 function paintAccount(box) {
+  box.replaceChildren();
   if (!AUTH.enabled) return;
   if (!AUTH.logged_in) {
     const next = location.pathname.replace(/^\/+/, "/") + location.search;
