@@ -552,3 +552,15 @@ def mappool(guild_id: int, tournament_id: int) -> dict[str, Any] | None:
         ],
         "generated_at": _stamp(),
     }
+
+
+def site_text() -> dict[str, Any]:
+    """Texts the owner changed on the site: {"en": {path: text}, "ro": {...}}."""
+
+    out: dict[str, dict[str, str]] = {"en": {}, "ro": {}}
+
+    with db.connect() as conn:
+        for row in conn.execute("SELECT lang, path, value FROM site_text"):
+            out.setdefault(row["lang"], {})[row["path"]] = row["value"]
+
+    return {"overrides": out}

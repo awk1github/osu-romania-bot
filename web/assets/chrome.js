@@ -7,7 +7,7 @@ const authReady = fetch(`${API}/auth/me`, { credentials: "same-origin" })
 
 // which menu entry is lit on which page
 const ACTIVE = {
-  home: "home", news: "news", circuit: "circuit", standings: "circuit", rules: "circuit",
+  home: "home", news: "news", circuit: "circuit", standings: "circuit", rules: "circuit", calendar: "circuit", minicups: "circuit",
   leaderboard: "leaderboard", player: "leaderboard", tournaments: "tournaments", tournament: "tournaments",
   mappools: "mappools", mappool: "mappools", stats: "stats", docs: "more", about: "more",
 };
@@ -85,8 +85,80 @@ function paintAccount(box) {
     AUTH.avatar ? h("img", { class: "me", src: AUTH.avatar, alt: "", width: 28, height: 28 }) : null,
     h("span", { class: "who-name", text: AUTH.name }),
     AUTH.can_edit ? h("span", { class: "tag editor", text: T.editor }) : null,
+    AUTH.owner ? editToggle() : null,
     out);
 }
+
+// ---- site texts: the owner edits them in place -------------------------------
+const ORIG = {};
+const ROOTS = () => ({ T: TEXT[LANG], C: CIRCUIT[LANG], D: DOCS[LANG] });
+function locate(path) {
+  const parts = String(path).split("."), root = ROOTS()[parts[0]];
+  if (!root || parts.length < 2) return null;
+  let o = root;
+  for (const p of parts.slice(1, -1)) { if (o == null) return null; o = o[p]; }
+  return o == null ? null : [o, parts[parts.length - 1]];
+}
+function getText(path) { const l = locate(path); const v = l && l[0][l[1]]; return typeof v === "string" ? v : ""; }
+function setText(path, v) { const l = locate(path); if (l && typeof l[0][l[1]] === "string") l[0][l[1]] = v; }
+// an element whose text the owner can change (path as in ROOTS: T.hero_title, C.why.1.0, D.0.title)
+const tx = (path, tag = "p", attrs = {}) => h(tag, { ...attrs, "data-t": path, text: getText(path) });
+const EDITING = () => { try { return !!AUTH.owner && localStorage.getItem("osuro-edit") === "1"; } catch { return false; } };
+
+const textsReady = fetch(`${API}/site-text`, { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)).then((d) => {
+  if (!d) return;
+  for (const [path, value] of Object.entries((d.overrides || {})[LANG] || {})) { ORIG[path] = getText(path); setText(path, value); }
+  applyI18n(); buildHeader(); buildFooter();
+  document.title = pageTitle();
+}).catch(() => {});
+
+function editToggle() {
+  const on = EDITING();
+  const b = h("button", { class: "btn small" + (on ? " primary" : ""), type: "button", text: on ? T.edit_texts_on : T.edit_texts, title: T.edit_texts_hint });
+  b.onclick = () => { try { localStorage.setItem("osuro-edit", on ? "0" : "1"); } catch {} location.reload(); };
+  return b;
+}
+
+function openTextEditor(el) {
+  const path = el.dataset.t, lang = LANG, before = getText(path);
+  const area = h("textarea", { rows: Math.min(10, Math.max(2, Math.ceil(before.length / 70))), maxlength: 3000, "aria-label": T.edit_text });
+  area.value = before;
+  const msg = h("span", { class: "formmsg" });
+  const save = h("button", { class: "btn small primary", type: "button", text: T.save });
+  const reset = h("button", { class: "btn small", type: "button", text: T.reset_text });
+  const cancel = h("button", { class: "btn small", type: "button", text: T.cancel });
+  const box = h("div", { class: "text-editor" }, area, h("div", { class: "formrow" }, save, reset, cancel, msg));
+  const close = () => box.replaceWith(el);
+  const post = async (value) => {
+    msg.textContent = T.saving;
+    try { await send("POST", "/admin/site-text", { lang, path, value }); return true; }
+    catch (err) { msg.textContent = `${T.save_failed}: ${err.message}`; msg.className = "formmsg bad"; return false; }
+  };
+  save.onclick = async () => {
+    const v = area.value.trim();
+    if (!v || v === before) return v ? close() : reset.click();
+    if (await post(v)) { if (!(path in ORIG)) ORIG[path] = before; setText(path, v); el.textContent = v; toast(T.saved_ok); close(); }
+  };
+  reset.onclick = async () => {
+    if (await post("")) {
+      const def = path in ORIG ? ORIG[path] : before;
+      setText(path, def); el.textContent = def; delete ORIG[path]; toast(T.saved_ok); close();
+    }
+  };
+  cancel.onclick = close;
+  el.replaceWith(box); area.focus();
+}
+
+authReady.then(() => {
+  if (!EDITING()) return;
+  document.body.classList.add("editing");
+  document.addEventListener("click", (e) => {
+    const el = e.target.closest && e.target.closest("[data-t]");
+    if (!el || e.target.closest(".text-editor")) return;
+    e.preventDefault(); e.stopPropagation();
+    openTextEditor(el);
+  }, true);
+});
 
 function buildFooter() {
   const slot = $("#site-footer");
@@ -124,4 +196,5 @@ function toast(text, bad) {
 buildHeader();
 buildFooter();
 applyI18n();
-document.title = `${T["nav_" + page] || (page === "tournament" ? T.nav_tournaments : page === "mappool" ? T.nav_mappools : page === "standings" ? T.nav_standings : "")} · osu!Romania`.replace(/^ · /, "");
+const pageTitle = () => `${T["nav_" + page] || (page === "tournament" ? T.nav_tournaments : page === "mappool" ? T.nav_mappools : page === "standings" ? T.nav_standings : "")} · osu!Romania`.replace(/^ · /, "");
+document.title = pageTitle();

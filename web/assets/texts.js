@@ -297,3 +297,33 @@ const PT = {
     mapper: "Mapper: o hartă în pool", host: "Gazdă",
   },
 };
+
+// ---- additions: owner text editing, calendar, mini cups, rules page ----
+Object.assign(TEXT.en, {
+  edit_texts: "Edit texts", edit_texts_on: "Editing", edit_texts_hint: "Click any text on the page to change it", edit_text: "Edit text", reset_text: "Reset to default",
+  nav_calendar: "Calendar", sub_calendar: "Every tournament by date. Mini cups are marked.", nav_minicups: "Mini cups", sub_minicups: "Small, quick tournaments between the big ones.",
+  upcoming: "Upcoming", past: "Past", mini_only: "Mini cups only", today: "Today", all_tournaments_cal: "All tournaments", no_mini: "No mini cups yet.", th_winner: "Winner", more_n: (n) => `+${n} more`,
+  ranges_h: "Rank ranges", ranges_players: "Rank", host_one: "Want to run one?", rules_toc: "On this page",
+});
+Object.assign(TEXT.ro, {
+  edit_texts: "Editează", edit_texts_on: "Editezi", edit_texts_hint: "Apasă pe orice text din pagină ca să îl schimbi", edit_text: "Editează textul", reset_text: "Revino la original",
+  nav_calendar: "Calendar", sub_calendar: "Toate turneele pe zile. Mini cup-urile sunt marcate.", nav_minicups: "Mini cup-uri", sub_minicups: "Turnee mici și rapide între cele mari.",
+  upcoming: "Urmează", past: "Încheiate", mini_only: "Doar mini cup-uri", today: "Azi", all_tournaments_cal: "Toate turneele", no_mini: "Încă nu sunt mini cup-uri.", th_winner: "Câștigător", more_n: (n) => `+${n} în plus`,
+  ranges_h: "Intervale de rank", ranges_players: "Rank", host_one: "Vrei să organizezi unul?", rules_toc: "Pe această pagină",
+});
+Object.assign(CIRCUIT.en, {
+  ranges: ["Rank ranges", "Your osu! rank at the start of the season places you in one of four ranges. It stays locked for the whole season, even if your rank changes. Each range has its own table and its own final."],
+  finals: ["Finals", "The top 4 of each range (16 players in total) play a single-elimination bracket stage at the end of the season: two semifinals and a final. Prizes are announced by the staff before the finals."],
+  mini_page: ["Mini cups", [
+    "Mini cups are small, quick tournaments played between the big ones. They give everyone a reason to play often, and a low-pressure way to try a bracket for the first time.",
+    "They are listed in the calendar with a Mini cup tag and, like every tournament, can earn Circuit points. The staff set how much a mini cup is worth; you can see it on the tournament's page.",
+  ], "Want to run one?", "Talk to the staff on Discord and the mini cup will be added to the calendar."],
+});
+Object.assign(CIRCUIT.ro, {
+  ranges: ["Intervale de rank", "Rankul tău osu! de la începutul sezonului te pune într-unul dintre cele patru intervale. Rămâne blocat tot sezonul, chiar dacă rankul se schimbă. Fiecare interval are propriul clasament și propria finală."],
+  finals: ["Finala", "Primii 4 din fiecare interval (16 jucători în total) joacă la finalul sezonului o fază eliminatorie directă: două semifinale și o finală. Premiile sunt anunțate de staff înainte de finale."],
+  mini_page: ["Mini cup-uri", [
+    "Mini cup-urile sunt turnee mici și rapide, jucate între cele mari. Dau tuturor un motiv să joace des și o cale fără presiune de a încerca un bracket pentru prima dată.",
+    "Apar în calendar cu eticheta Mini cup și, ca orice turneu, pot aduce puncte în Circuit. Staff-ul stabilește cât valorează un mini cup; vezi asta pe pagina turneului.",
+  ], "Vrei să organizezi unul?", "Vorbește cu staff-ul pe Discord și mini cup-ul va fi adăugat în calendar."],
+});

@@ -283,7 +283,7 @@ function detail(text) {
 }
 
 function applyI18n(root = document) {
-  root.querySelectorAll("[data-i18n]").forEach((el) => { const v = T[el.dataset.i18n]; if (typeof v === "string") el.textContent = v; });
+  root.querySelectorAll("[data-i18n]").forEach((el) => { const v = T[el.dataset.i18n]; if (typeof v === "string") { el.textContent = v; el.dataset.t = "T." + el.dataset.i18n; } });
 }
 
 function h(tag, attrs, ...children) {

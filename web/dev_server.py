@@ -66,6 +66,8 @@ def demo() -> dict:
 
     for i in range(34):
         name = f"{rnd.choice(CUPS)} {2 + i // 12 if i >= 12 else ''}".strip()
+        if i % 6 == 1:
+            name = "Mini Cup"
         date = start + timedelta(days=rnd.randint(0, 170))
         tournaments.append(
             {
@@ -454,6 +456,17 @@ def make_handler(api: str | None):
             except ValueError:
                 return self.send_json({"error": "bad request"}, 400)
 
+            if route == "/api/v1/admin/site-text" and method == "POST":
+                lang, path, value = body.get("lang"), str(body.get("path", "")), str(body.get("value", "")).strip()
+                if lang not in ("en", "ro") or not path or len(value) > 3000:
+                    return self.send_json({"error": "unknown text"}, 400)
+                store = DEMO.setdefault("texts", {"en": {}, "ro": {}})[lang]
+                if value:
+                    store[path] = value
+                else:
+                    store.pop(path, None)
+                return self.send_json({"ok": True})
+
             if route == "/api/v1/admin/news" and method == "POST":
                 title, text = str(body.get("title", "")).strip(), str(body.get("body", "")).strip()
                 if not 3 <= len(title) <= 120 or not 1 <= len(text) <= 4000:
@@ -500,9 +513,12 @@ def make_handler(api: str | None):
 
             route = path.split("?")[0].rstrip("/")
 
+            if route == "/api/v1/site-text":
+                return self.send_json({"overrides": DEMO.setdefault("texts", {"en": {}, "ro": {}})})
+
             if route == "/api/v1/auth/me":
                 if self.logged_in():
-                    return self.send_json({"enabled": True, "logged_in": True, "name": "You (demo)", "avatar": None, "can_edit": True})
+                    return self.send_json({"enabled": True, "logged_in": True, "name": "You (demo)", "avatar": None, "can_edit": True, "owner": True})
                 return self.send_json({"enabled": True, "logged_in": False})
 
             if route == "/api/v1/auth/login":

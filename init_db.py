@@ -539,6 +539,15 @@ ON tournament_match_players (osu_id);
 
 -- The website: news posts written by staff, and message counts per day
 -- and channel (counts only, never message content) for the server stats.
+CREATE TABLE IF NOT EXISTS site_text (
+    lang TEXT NOT NULL,
+    path TEXT NOT NULL,
+    value TEXT NOT NULL,
+    updated_by INTEGER,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (lang, path)
+);
+
 CREATE TABLE IF NOT EXISTS site_news (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,

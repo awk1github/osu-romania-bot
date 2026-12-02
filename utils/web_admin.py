@@ -8,6 +8,7 @@ same functions as the Discord commands, so both ways behave the same.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from aiohttp import web
@@ -308,7 +309,55 @@ async def delete_news(request: web.Request) -> web.Response:
     return _json({"ok": True})
 
 
+TEXT_PATH = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z0-9_]+){0,5}$")
+
+
+async def edit_site_text(request: web.Request) -> web.Response:
+    """Change (or, with an empty value, reset) one text of the site. Owner only."""
+
+    user, denied = await web_auth.require_owner(request)
+
+    if denied:
+        return denied
+
+    data = await _body(request)
+
+    if data is None:
+        return _json({"error": "bad request"}, 400)
+
+    lang, path, value = data.get("lang"), data.get("path"), data.get("value", "")
+
+    if lang not in ("en", "ro") or not isinstance(path, str) or not TEXT_PATH.match(path) or len(path) > 120:
+        return _json({"error": "unknown text"}, 400)
+
+    if not isinstance(value, str) or len(value) > 3000:
+        return _json({"error": "text is too long (3000 characters at most)"}, 400)
+
+    value = value.strip()
+
+    with db.connect() as conn:
+        if value:
+            conn.execute(
+                """
+                INSERT INTO site_text (lang, path, value, updated_by) VALUES (?, ?, ?, ?)
+                ON CONFLICT(lang, path) DO UPDATE SET value = excluded.value,
+                    updated_by = excluded.updated_by, updated_at = datetime('now')
+                """,
+                (lang, path, value, user["uid"]),
+            )
+        else:
+            conn.execute("DELETE FROM site_text WHERE lang = ? AND path = ?", (lang, path))
+
+        conn.commit()
+
+    web_cache.invalidate()
+    log.info("site text %s/%s %s by %s", lang, path, "changed" if value else "reset", user["uid"])
+
+    return _json({"ok": True})
+
+
 def register(app: web.Application) -> None:
+    app.router.add_post("/api/v1/admin/site-text", edit_site_text)
     app.router.add_post("/api/v1/admin/tournaments/{tid}", edit_tournament)
     app.router.add_post("/api/v1/admin/news", create_news)
     app.router.add_put("/api/v1/admin/news/{nid}", update_news)

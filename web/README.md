@@ -44,10 +44,18 @@ shows the table.
   `<WEB_PUBLIC_URL>/api/v1/auth/callback`), `WEB_SESSION_SECRET` (any long random text), `WEB_PUBLIC_URL`
   (e.g. `https://osuro.alphara.art`; for a local test `http://localhost:8000`).
 - `WEB_EDITOR_ROLE_IDS`: comma-separated role ids that may edit besides server administrators.
+- `WEB_OWNER_IDS`: extra ids (besides the server owner) who may edit the site's texts.
 - `WEB_STAFF_ROLE_IDS`: roles shown on the staff list (default: the tournament staff role).
 
 Who can edit is checked on every request against the live Discord roles; changes are limited to the
 fields the forms offer.
+
+## Editing texts (owner)
+
+The server owner sees an **Edit texts** button in the header. With it on, a click on any text of the
+site (titles, the circuit page, docs, about) opens an editor; **Save** changes it for everyone, **Reset to
+default** returns the original. Changes are stored per language in the `site_text` table.
+Mini cups are recognised by the words "mini cup" in a tournament's name or series.
 
 ## Community links
 
@@ -56,7 +64,7 @@ buttons. An empty address hides that button.
 
 ## Files
 
-- Pages: `index.html` (home), `news.html`, `circuit.html` (circuit hub), `standings.html`, `rules.html`,
+- Pages: `index.html` (home), `news.html`, `circuit.html` (circuit hub), `standings.html`, `rules.html`, `calendar.html`, `minicups.html`,
   `leaderboard.html`, `player.html?id=`, `tournaments.html`, `tournament.html?id=` (editors see an edit panel),
   `mappools.html`, `mappool.html?id=`, `stats.html` (scene and server tabs), `docs.html`, `about.html`.
 - `assets/core.js`: language, texts, helpers, API calls. `assets/texts.js`: further texts and the docs (RO/EN).

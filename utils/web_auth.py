@@ -128,6 +128,20 @@ async def member_of(uid: int):
     return member
 
 
+OWNER_IDS = {
+    int(x) for x in os.getenv("WEB_OWNER_IDS", "").replace(" ", "").split(",") if x.isdigit()
+}
+
+
+def is_owner(member) -> bool:
+    """The server owner (or an id listed in WEB_OWNER_IDS): may edit the site's texts."""
+
+    if member is None:
+        return False
+
+    return member.id in OWNER_IDS or member.id == getattr(member.guild, "owner_id", 0)
+
+
 def can_edit(member) -> bool:
     if member is None:
         return False
@@ -154,6 +168,7 @@ async def current(request: web.Request) -> dict[str, Any] | None:
         "avatar": data.get("avatar"),
         "member": member is not None,
         "can_edit": can_edit(member),
+        "owner": is_owner(member),
     }
 
 
@@ -179,6 +194,18 @@ async def require_editor(request: web.Request) -> tuple[dict[str, Any] | None, w
 
     if not user["can_edit"]:
         return None, web.json_response({"error": "not allowed"}, status=403)
+
+    return user, None
+
+
+async def require_owner(request: web.Request) -> tuple[dict[str, Any] | None, web.Response | None]:
+    user, denied = await require_editor(request)
+
+    if denied:
+        return None, denied
+
+    if not user["owner"]:
+        return None, web.json_response({"error": "only the server owner can edit texts"}, status=403)
 
     return user, None
 
@@ -263,7 +290,7 @@ async def me(request: web.Request) -> web.Response:
     payload = {"enabled": enabled(), "logged_in": user is not None}
 
     if user:
-        payload.update(name=user["name"], avatar=user["avatar"], can_edit=user["can_edit"])
+        payload.update(name=user["name"], avatar=user["avatar"], can_edit=user["can_edit"], owner=user["owner"])
 
     return web.json_response(payload, headers={"Cache-Control": "no-store"})
 

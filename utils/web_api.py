@@ -229,6 +229,17 @@ async def mappool(request: web.Request) -> web.Response:
     return reply(payload)
 
 
+@api
+async def site_text(request: web.Request) -> web.Response:
+    async def build() -> dict[str, Any]:
+        return await asyncio.to_thread(web_data.site_text)
+
+    response = reply(await cache.get("site_text", build))
+    response.headers["Cache-Control"] = "no-cache"  # the owner sees a change at once
+
+    return response
+
+
 def _guild():
     bot = web_auth.bot
 
@@ -293,5 +304,6 @@ def register(app: web.Application, bot: Any = None) -> None:
     app.router.add_get("/api/v1/mappools/{tid}", mappool)
     app.router.add_get("/api/v1/server", server)
     app.router.add_get("/api/v1/staff", staff)
+    app.router.add_get("/api/v1/site-text", site_text)
     app.on_startup.append(_start)
     app.on_cleanup.append(_stop)
