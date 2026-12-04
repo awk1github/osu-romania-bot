@@ -10,10 +10,11 @@ from __future__ import annotations
 import asyncio
 import io
 import os
+from datetime import datetime, timezone
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 from dotenv import load_dotenv
 
 from cogs.tournaments import member_can_manage, tournament_brackets
@@ -115,6 +116,44 @@ class Circuit(commands.Cog):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+
+    async def cog_load(self) -> None:
+        self.season_lock_loop.start()
+
+    async def cog_unload(self) -> None:
+        self.season_lock_loop.cancel()
+
+    @tasks.loop(hours=1)
+    async def season_lock_loop(self) -> None:
+        """
+        Locks every known Romanian player into the category of their
+        rank on the first day of the season (the first check on or after
+        the start date). Nobody is locked twice; `/circuit lock` still
+        adds players who show up later.
+        """
+
+        try:
+            rules = circuit.load_rules()
+            today = datetime.now(timezone.utc).date().isoformat()
+
+            if not circuit.season_is_running(rules, today):
+                return
+
+            if await asyncio.to_thread(circuit.season_has_locks, rules):
+                return
+
+            ranks = await asyncio.to_thread(scene_stats.known_ranks)
+            names = await asyncio.to_thread(skill.romanian_names)
+            added = await asyncio.to_thread(
+                circuit.lock_categories, rules, ranks, list(names)
+            )
+            print(f"[circuit] season start: {added} player(s) locked into their category")
+        except Exception as error:  # noqa: BLE001 - the loop must keep running
+            print(f"[circuit] automatic lock failed: {error!r}")
+
+    @season_lock_loop.before_loop
+    async def _before_season_lock(self) -> None:
+        await self.bot.wait_until_ready()
 
     # ---------------- helpers ----------------
 
@@ -538,7 +577,7 @@ class Circuit(commands.Cog):
 
     @group.command(name="seed", description="Enter a player's qualifier seed.")
     @app_commands.describe(
-        tournament="Tournament.", seed="Their seed (1 = best).",
+        tournament="Tournament.", seed="Their seed: place by zsum in the qualifiers (1 = highest).",
         member="Discord member (linked account).", osu_name="Or an osu! username.",
     )
     async def seed(
@@ -628,7 +667,7 @@ class Circuit(commands.Cog):
 
     @group.command(
         name="lock",
-        description="Lock every player's category to their current rank (admins).",
+        description="Lock every player's category to their current rank (admins). Runs by itself on 1 Jan.",
     )
     async def lock(self, interaction: discord.Interaction) -> None:
         if not await self.admin_only(interaction) or interaction.guild is None:

@@ -312,7 +312,7 @@ class Seeder:
             "INSERT OR REPLACE INTO tournament_wiki (tournament_id, description, host, links, updated_by, updated_at) VALUES (?,?,?,?,?,?)",
             (tid, f"Demo tournament with {n} {'players' if team_size == 1 else 'teams'}, {bracket} in the bracket.", rnd.choice(GIVEN), json.dumps([["Challonge", f"https://challonge.com/demo{tid}"]]) if rnd.random() < 0.6 else "[]", 1, iso(start)))
         self.c.execute("INSERT OR REPLACE INTO circuit_tournaments (tournament_id, counts, multiplier, has_qualifiers, qualifier_players, bracket_slots) VALUES (?,?,?,?,?,?)",
-                       (tid, 1, 1.5 if mini else 1.0, 1, n, bracket))
+                       (tid, 1, 1.0, 1, n, bracket))
         roles = ["referee", "mappooler", "caster", "streamer", "playtester"]
         helpers = rnd.sample([p for p in self.players if p.country == "RO"], 3)
         for helper, role in zip(helpers, rnd.sample(roles, 3)):

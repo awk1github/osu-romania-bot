@@ -77,6 +77,14 @@ DEFAULT_RULES: dict[str, Any] = {
         "role_decay": 0.5,
         "host": 5,
         "mapper": 3,
+        # Mini Cups (1v1, one day): extra points on top of everything else,
+        # for every match won and for winning the cup. A tournament is a
+        # Mini Cup when its name or series contains one of `names`.
+        "minicup": {
+            "match_win": 2,
+            "winner": 5,
+            "names": ["mini cup", "minicup"],
+        },
     },
 }
 
@@ -120,6 +128,8 @@ RULE_LABELS = {
     "mvp_stage": "Stage MVP",
     "mvp_tournament": "Tournament MVP",
     "clean_sweep": "Clean sweep",
+    "minicup_match": "Mini Cup match win",
+    "minicup_winner": "Mini Cup winner",
     "top_score": "Top score of a stage",
     "milestone": "Milestone",
     "staff": "Staff",
@@ -227,6 +237,25 @@ def lock_categories(
     return added
 
 
+def season_has_locks(rules: dict[str, Any]) -> bool:
+    """True once any category of this season was locked."""
+
+    with db.connect() as conn:
+        return (
+            conn.execute(
+                "SELECT 1 FROM circuit_players WHERE season = ? LIMIT 1",
+                (rules["season"]["id"],),
+            ).fetchone()
+            is not None
+        )
+
+
+def season_is_running(rules: dict[str, Any], today: str) -> bool:
+    """`today` is an ISO date (YYYY-MM-DD)."""
+
+    return rules["season"]["start"] <= today <= rules["season"]["end"]
+
+
 def set_category(rules: dict[str, Any], osu_id: int, key: str, rank=None) -> None:
     season = rules["season"]["id"]
 
@@ -255,6 +284,14 @@ def _in_season(date: str | None, rules: dict[str, Any]) -> bool:
 
 def _bucket(mods: str | None) -> str:
     return skill.mod_bucket(mods)
+
+
+def is_minicup(row, points: dict[str, Any]) -> bool:
+    """True when the tournament's name or series marks it as a Mini Cup."""
+
+    text = f"{row['series'] or ''} {row['name'] or ''}".lower()
+
+    return any(token in text for token in points["minicup"]["names"])
 
 
 def _round_key(entry_placement, round_reached) -> str | None:
@@ -640,6 +677,18 @@ def compute(
                 when=date_of(entry["tournament_id"]),
             )
 
+            if level == "winner" and is_minicup(
+                tournaments[entry["tournament_id"]], pts
+            ):
+                add(
+                    entry["osu_id"],
+                    "minicup_winner",
+                    pts["minicup"]["winner"],
+                    entry["tournament_id"],
+                    detail="Won the Mini Cup",
+                    when=date_of(entry["tournament_id"]),
+                )
+
         for key, level in overrides.items():
             if key not in rounded and key[0] in active and level in pts["round"]:
                 add(
@@ -650,6 +699,16 @@ def compute(
                     detail=f"Reached: {level} (entered by staff)",
                     when=date_of(key[0]),
                 )
+
+                if level == "winner" and is_minicup(tournaments[key[0]], pts):
+                    add(
+                        key[1],
+                        "minicup_winner",
+                        pts["minicup"]["winner"],
+                        key[0],
+                        detail="Won the Mini Cup (entered by staff)",
+                        when=date_of(key[0]),
+                    )
 
         # ---- performance: MVPs, clean sweeps, top scores ----
         match_info: dict[int, sqlite3.Row] = {}
@@ -861,6 +920,26 @@ def compute(
                 wins_a, wins_b = match["points_a"], match["points_b"]
 
             wins_a, wins_b = wins_a or 0, wins_b or 0
+
+            # Mini Cup: every match won is worth extra points.
+            if is_minicup(tournaments[match["tournament_id"]], pts) and wins_a != wins_b:
+                cup_winner = "a" if wins_a > wins_b else "b"
+
+                for osu_id, side in sides.get(match["id"], {}).items():
+                    if side == cup_winner:
+                        add(
+                            osu_id,
+                            "minicup_match",
+                            pts["minicup"]["match_win"],
+                            match["tournament_id"],
+                            detail=(
+                                f"Won {max(wins_a, wins_b)}-{min(wins_a, wins_b)} "
+                                f"({match['stage'] or 'match'})"
+                            ),
+                            mp_id=match["mp_id"],
+                            when=match["played_at"],
+                        )
+
             need = pts["clean_sweep_min_maps"]
             winner = (
                 "a" if wins_a >= need and wins_b == 0
@@ -1108,7 +1187,7 @@ def rules_text(rules: dict[str, Any]) -> str:
             "(under 25%); nothing when everyone advances",
             "**Qualifier seed** "
             + ", ".join(f"top {h} +{b}" for h, b in p["seed"])
-            + f" (qualifiers of at least {p['seed_min_players']} players)",
+            + f" (seed = place by zsum in the qualifiers; qualifiers of at least {p['seed_min_players']} players)",
             f"**First tournament ever** +{p['first_tournament']}",
             f"**New format** +{p['new_format']} (each of 1v1, 2v2, 3v3, 4v4+, once)",
             f"**Active month** +{p['activity_month']} per month",
@@ -1119,6 +1198,8 @@ def rules_text(rules: dict[str, Any]) -> str:
             f"**MVP** match +{p['mvp_match']} (match cost), stage "
             f"+{p['mvp_stage']} and tournament +{p['mvp_tournament']} (zsum)",
             f"**Clean sweep** +{p['clean_sweep']} (a match won without losing a map)",
+            f"**Mini Cups** (extra, on top of the rest) +{p['minicup']['match_win']} for "
+            f"every match won and +{p['minicup']['winner']} for winning the cup",
             f"**Top score of a stage** +{p['top_score']}",
             "**Milestones** "
             + ", ".join(f"{k} tournaments +{v}" for k, v in p["milestones"].items()),
