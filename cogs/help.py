@@ -257,6 +257,9 @@ PAGES: dict[str, tuple[str, str, str, list[tuple[str, str]]]] = {
                 "and follows Romanian matches.\n"
                 "• **Tournament hub** refreshes itself; reminders and "
                 "deadlines are tracked and followers notified.\n"
+                "• **Live streams**: members who are streaming get the "
+                "live role (shown at the top of the member list) and their "
+                "stream is posted in the streams channel.\n"
                 "• **Welcome / leave messages** and **autorole** for new "
                 "members.\n"
                 "• **Beatmap link embeds** and `<rs` / `<c` shortcuts."
@@ -302,6 +305,13 @@ PAGES: dict[str, tuple[str, str, str, list[tuple[str, str]]]] = {
                 "range\n"
                 "`/server rankroles-disable` — Turn it off\n"
                 "`/server rankroles-refresh` — Refresh every linked member"
+            )),
+            ("Live streams", (
+                "`/streams setup <role> <channel> [ping_role] [osu_only] "
+                "[linked_only] [move_to_top]` — Live role + stream posts\n"
+                "`/streams status` — Settings and who is live\n"
+                "`/streams refresh` — Re-check everyone now\n"
+                "`/streams disable` — Turn it off"
             )),
         ],
     ),

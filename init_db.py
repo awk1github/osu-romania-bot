@@ -566,6 +566,30 @@ CREATE TABLE IF NOT EXISTS message_stats (
     PRIMARY KEY (day, channel_id)
 );
 
+-- Live streams (cogs/streams.py): the live role, announcement channel,
+-- and the latest stream post of each member.
+CREATE TABLE IF NOT EXISTS stream_settings (
+    guild_id INTEGER PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    role_id INTEGER,
+    channel_id INTEGER,
+    ping_role_id INTEGER,
+    osu_only INTEGER NOT NULL DEFAULT 0,
+    linked_only INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS stream_announcements (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    url TEXT,
+    title TEXT,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    PRIMARY KEY (guild_id, user_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_tournament_match_scores_osu_id
 ON tournament_match_scores (osu_id);
 """
