@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import io
 import math
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -61,6 +62,7 @@ class CupData:
     players: int
     rounds: int
     champion: int | None = None
+    best_of: int = 0
 
 
 STATUS_TEXT = {
@@ -216,6 +218,86 @@ def pill(canvas: Canvas, x: float, y: float, label: str, colour, size=13, pad=12
 # BANNER
 # --------------------------------------------------
 
+TITLE_MAX, TITLE_MIN, TWO_LINES = 104, 40, 66
+
+
+def banner_title(name: str) -> tuple[str, list[list[tuple[str, tuple]]]]:
+    """
+    What the banner says: a small line above and the title as lines of
+    (text, colour) pieces. 'Mini Cup #12' keeps the number in gold; any other
+    name becomes the title itself.
+    """
+
+    name = " ".join(name.split()) or "Mini Cup"
+    found = re.fullmatch(r"mini\s*cup\s*#?\s*(\d*)", name, flags=re.IGNORECASE)
+
+    if found:
+        number = found.group(1)
+        parts = [("MINI CUP", TEXT)] + ([(f"#{number}", GOLD)] if number else [])
+
+        return "osu!Romania", [parts]
+
+    return "osu!Romania  ·  Mini Cup", [[(name.upper(), TEXT)]]
+
+
+def draw_title(c: "Canvas", lines: list[list[tuple[str, tuple]]], x: float, max_width: float) -> None:
+    """
+    Draw the title as large as it fits: one line shrinks first, then the words
+    are split over two lines, and only then is the end cut off with '…'.
+    """
+
+    gap = 0.28  # space between pieces, in font sizes
+
+    def width(parts, size):
+        return sum(c.width_of(t, "bold", size) for t, _ in parts) + gap * size * (len(parts) - 1)
+
+    single = lines[0]
+
+    for size in range(TITLE_MAX, TITLE_MIN - 1, -2):
+        if width(single, size) <= max_width:
+            drawn, size_used, ys = [single], size, [166]
+            break
+    else:
+        drawn = None
+
+    if drawn is None or (size_used < TWO_LINES and len(single) == 1 and " " in single[0][0]):
+        words = single[0][0].split() if len(single) == 1 else None
+
+        if words and len(words) > 1:
+            # the split that makes the longest line as short as possible
+            best = None
+
+            for i in range(1, len(words)):
+                left, right = " ".join(words[:i]), " ".join(words[i:])
+                longest = max(c.width_of(left, "bold", 60), c.width_of(right, "bold", 60))
+
+                if best is None or longest < best[0]:
+                    best = (longest, left, right)
+
+            two = [[(best[1], single[0][1])], [(best[2], single[0][1])]]
+
+            for size in range(TWO_LINES, TITLE_MIN - 1, -2):
+                if all(width(line, size) <= max_width for line in two):
+                    drawn, size_used, ys = two, size, [134, 200]
+                    break
+            else:
+                size_used = 44
+                drawn = [[(c.fit(line[0][0], "bold", size_used, max_width), line[0][1])] for line in two]
+                ys = [134, 200]
+
+    if drawn is None:
+        size_used = TITLE_MIN
+        text = "".join(t for t, _ in single) if len(single) == 1 else " ".join(t for t, _ in single)
+        drawn, ys = [[(c.fit(text, "bold", size_used, max_width), single[0][1])]], [166]
+
+    for parts, y in zip(drawn, ys):
+        cursor = x
+
+        for text, colour in parts:
+            c.text(cursor, y, text, "bold", size_used, colour)
+            cursor += c.width_of(text, "bold", size_used) + gap * size_used
+
+
 def render_banner(cup: CupData) -> bytes:
     """The wide picture at the top of the sign-up message."""
 
@@ -225,22 +307,22 @@ def render_banner(cup: CupData) -> bytes:
     c.glow(120, 40, 160, COBALT, 55)
     tricolor(c, 0, 0, 14, h)
 
-    number = cup.name.split("#")[-1].strip() if "#" in cup.name else ""
-    title = "MINI CUP"
-    c.text(70, 96, "osu!Romania", "medium", 24, MUTED)
-    c.text(66, 168, title, "bold", 104, TEXT)
-
-    if number:
-        c.text(70 + c.width_of(title, "bold", 104) + 28, 168, f"#{number}", "bold", 104, GOLD)
-    else:
-        c.text(66, 250, cup.name, "bold", 40, GOLD)
-
-    c.text(70, 262, cup.when_text, "medium", 30, TEXT)
+    eyebrow, parts = banner_title(cup.name)
+    c.text(70, 90, eyebrow, "medium", 24, MUTED)
+    draw_title(c, parts, 66, 800)
+    c.text(70, 266, cup.when_text, "medium", 30, TEXT)
 
     label, colour = STATUS_TEXT.get(cup.status, STATUS_TEXT["registration"])
     x = pill(c, 70, 306, label, colour, size=16, pad=16, height=34)
 
-    for chip in ("1v1", "Single elimination", "Random seeds", "No player limit"):
+    chips = ["1v1", "Single elimination"]
+
+    if cup.best_of:
+        chips.append(f"Best of {cup.best_of}")
+
+    chips.append("Random seeds")
+
+    for chip in chips:
         x = pill(c, x + 12, 306, chip, PANEL_HI, size=15, pad=14, height=34)
 
     trophy(c, 985, 70, 240)
@@ -318,8 +400,15 @@ def render_bracket(
 
     # ---- header ----
     label, colour = STATUS_TEXT.get(cup.status, STATUS_TEXT["ongoing"])
-    c.text(margin, 58, cup.name.upper(), "bold", 44, TEXT)
-    c.text(margin, 104, f"{cup.when_text}   ·   {cup.players} players   ·   single elimination", "medium", 19, MUTED)
+    room = width - 2 * margin - 230
+    size = 44
+
+    while size > 26 and c.width_of(cup.name.upper(), "bold", size) > room:
+        size -= 2
+
+    c.text(margin, 58, c.fit(cup.name.upper(), "bold", size, room), "bold", size, TEXT)
+    length = f"   ·   best of {cup.best_of}" if cup.best_of else ""
+    c.text(margin, 104, c.fit(f"{cup.when_text}   ·   {cup.players} players   ·   single elimination{length}", "medium", 19, room + 150), "medium", 19, MUTED)
     w_pill = c.width_of(label, "bold", 15) + 32
     pill(c, width - margin - w_pill, 40, label, colour, size=15, pad=16, height=32)
     c.text(width - margin, 100, "osu!Romania", "medium", 18, DIM, anchor="rm")

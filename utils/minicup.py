@@ -27,6 +27,8 @@ from typing import Any
 from utils import tournaments as db
 
 SERIES = "Mini Cup"
+BEST_OF = (3, 5, 7, 9, 11, 13, 15)
+DEFAULT_BEST_OF = 7
 
 
 class MinicupError(Exception):
@@ -112,7 +114,7 @@ def next_number(guild_id: int) -> int:
 
 
 def create_cup(
-    guild_id: int, name: str, start: datetime, created_by: int
+    guild_id: int, name: str, start: datetime, created_by: int, best_of: int = DEFAULT_BEST_OF
 ) -> int:
     """A new Mini Cup with registration open until it starts."""
 
@@ -137,6 +139,8 @@ def create_cup(
     with db.connect() as conn:
         conn.execute("UPDATE tournaments SET series = ? WHERE id = ?", (SERIES, tid))
         conn.commit()
+
+    set_best_of(tid, best_of)
 
     return tid
 
@@ -240,6 +244,163 @@ def delete_post(tid: int, kind: str) -> None:
             "DELETE FROM minicup_posts WHERE tournament_id = ? AND kind = ?", (tid, kind)
         )
         conn.commit()
+
+
+# --------------------------------------------------
+# MATCH LENGTH AND SCORES
+# --------------------------------------------------
+
+def wins_needed(best_of: int) -> int:
+    """Maps a player has to win: 4 in a best of 7."""
+
+    return best_of // 2 + 1
+
+
+def best_of(tid: int) -> int:
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT best_of FROM minicup_settings WHERE tournament_id = ?", (tid,)
+        ).fetchone()
+
+    return int(row["best_of"]) if row else DEFAULT_BEST_OF
+
+
+def set_best_of(tid: int, value: int) -> None:
+    if value not in BEST_OF:
+        raise MinicupError("Pick a best of between 3 and 15 (odd numbers).")
+
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO minicup_settings (tournament_id, best_of) VALUES (?, ?)"
+            " ON CONFLICT (tournament_id) DO UPDATE SET best_of = excluded.best_of",
+            (tid, value),
+        )
+        conn.commit()
+
+
+def check_score(best_of_value: int, score_a: int, score_b: int) -> int:
+    """
+    Check a score against the match length. Returns who won: 0 for the
+    first player of the match, 1 for the second.
+    """
+
+    need = wins_needed(best_of_value)
+
+    if score_a < 0 or score_b < 0:
+        raise MinicupError("A score cannot be negative.")
+
+    if score_a == need and score_b < need:
+        return 0
+
+    if score_b == need and score_a < need:
+        return 1
+
+    raise MinicupError(
+        f"In a best of {best_of_value} the winner has exactly {need} maps and the "
+        f"other player fewer (for example {need}-{need - 1})."
+    )
+
+
+# --------------------------------------------------
+# DISCORD SETTINGS AND MATCH THREADS
+# --------------------------------------------------
+
+def config(guild_id: int) -> sqlite3.Row | None:
+    with db.connect() as conn:
+        return conn.execute(
+            "SELECT * FROM minicup_config WHERE guild_id = ?", (guild_id,)
+        ).fetchone()
+
+
+def set_config(guild_id: int, matches: int, results: int, role: int | None) -> None:
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO minicup_config (guild_id, matches_channel_id, results_channel_id, mod_role_id)"
+            " VALUES (?, ?, ?, ?) ON CONFLICT (guild_id) DO UPDATE SET"
+            " matches_channel_id = excluded.matches_channel_id,"
+            " results_channel_id = excluded.results_channel_id,"
+            " mod_role_id = excluded.mod_role_id",
+            (guild_id, matches, results, role),
+        )
+        conn.commit()
+
+
+THREAD_COLUMNS = {
+    "thread_id", "start_message_id", "result_channel_id", "result_message_id",
+    "submitted_by", "disputed_by", "corrected",
+}
+
+
+def get_thread(tid: int, round_number: int, slot: int) -> sqlite3.Row | None:
+    with db.connect() as conn:
+        return conn.execute(
+            "SELECT * FROM minicup_threads WHERE tournament_id = ? AND round = ? AND slot = ?",
+            (tid, round_number, slot),
+        ).fetchone()
+
+
+def threads(tid: int) -> list[sqlite3.Row]:
+    with db.connect() as conn:
+        return conn.execute(
+            "SELECT * FROM minicup_threads WHERE tournament_id = ? ORDER BY round, slot", (tid,)
+        ).fetchall()
+
+
+def save_thread(tid: int, round_number: int, slot: int, **fields: Any) -> None:
+    """Create or update the Discord side of a match (only the given fields change)."""
+
+    unknown = set(fields) - THREAD_COLUMNS
+
+    if unknown:
+        raise ValueError(f"unknown column(s): {sorted(unknown)}")
+
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO minicup_threads (tournament_id, round, slot) VALUES (?, ?, ?)",
+            (tid, round_number, slot),
+        )
+
+        if fields:
+            sets = ", ".join(f"{name} = ?" for name in fields)
+            conn.execute(
+                f"UPDATE minicup_threads SET {sets} WHERE tournament_id = ? AND round = ? AND slot = ?",
+                (*fields.values(), tid, round_number, slot),
+            )
+
+        conn.commit()
+
+
+def delete_thread_row(tid: int, round_number: int, slot: int) -> None:
+    with db.connect() as conn:
+        conn.execute(
+            "DELETE FROM minicup_threads WHERE tournament_id = ? AND round = ? AND slot = ?",
+            (tid, round_number, slot),
+        )
+        conn.commit()
+
+
+def clear_threads(tid: int) -> None:
+    with db.connect() as conn:
+        conn.execute("DELETE FROM minicup_threads WHERE tournament_id = ?", (tid,))
+        conn.commit()
+
+
+def discord_ids(osu_ids: list[int]) -> dict[int, int]:
+    """osu id -> Discord id for linked players."""
+
+    ids = [i for i in osu_ids if i is not None]
+
+    if not ids:
+        return {}
+
+    marks = ",".join("?" * len(ids))
+
+    with db.connect() as conn:
+        rows = conn.execute(
+            f"SELECT osu_id, discord_id FROM osu_accounts WHERE osu_id IN ({marks})", ids
+        ).fetchall()
+
+    return {r["osu_id"]: r["discord_id"] for r in rows}
 
 
 # --------------------------------------------------
@@ -351,6 +512,23 @@ def matches(tid: int) -> list[sqlite3.Row]:
         ).fetchall()
 
 
+def get_match(tid: int, round_number: int, slot: int) -> sqlite3.Row | None:
+    with db.connect() as conn:
+        return conn.execute(
+            "SELECT * FROM minicup_matches WHERE tournament_id = ? AND round = ? AND slot = ?",
+            (tid, round_number, slot),
+        ).fetchone()
+
+
+def has_results(tid: int) -> bool:
+    """True once a real match (not a bye) has a result."""
+
+    return any(
+        m["winner"] is not None and m["player_a"] is not None and m["player_b"] is not None
+        for m in matches(tid)
+    )
+
+
 def total_rounds(tid: int) -> int:
     with db.connect() as conn:
         row = conn.execute(
@@ -457,6 +635,64 @@ def record_result(
             "SELECT * FROM minicup_matches WHERE tournament_id = ? AND round = ? AND slot = ?",
             (tid, round_number, slot),
         ).fetchone()
+
+
+def clear_result(tid: int, round_number: int, slot: int) -> tuple[int, int] | None:
+    """
+    Take a result back so the match can be played or entered again. The
+    winner leaves the next match. Refused once that next match has a result.
+    Returns the next match as (round, slot), or None for the final.
+    """
+
+    rounds = total_rounds(tid)
+    nxt = (round_number + 1, (slot + 1) // 2) if round_number < rounds else None
+
+    with db.connect() as conn:
+        match = conn.execute(
+            "SELECT * FROM minicup_matches WHERE tournament_id = ? AND round = ? AND slot = ?",
+            (tid, round_number, slot),
+        ).fetchone()
+
+        if match is None:
+            raise MinicupError("That match does not exist.")
+
+        if match["player_a"] is None or match["player_b"] is None:
+            raise MinicupError("This is a bye, there is no result to take back.")
+
+        if match["winner"] is None:
+            raise MinicupError("This match has no result yet.")
+
+        if nxt is not None:
+            later = conn.execute(
+                "SELECT winner FROM minicup_matches WHERE tournament_id = ? AND round = ? AND slot = ?",
+                (tid, *nxt),
+            ).fetchone()
+
+            if later is not None and later["winner"] is not None:
+                raise MinicupError(
+                    "The next match of this line already has a result, so this one cannot be reopened."
+                )
+
+            column = "player_a" if slot % 2 else "player_b"
+            conn.execute(
+                f"UPDATE minicup_matches SET {column} = NULL WHERE tournament_id = ? AND round = ? AND slot = ?",
+                (tid, *nxt),
+            )
+
+        conn.execute(
+            "UPDATE minicup_matches SET winner = NULL, score_a = NULL, score_b = NULL, mp_id = NULL"
+            " WHERE tournament_id = ? AND round = ? AND slot = ?",
+            (tid, round_number, slot),
+        )
+        conn.execute(
+            "UPDATE tournaments SET status = 'ongoing' WHERE id = ? AND status = 'finished'", (tid,)
+        )
+        conn.commit()
+
+    sync_results(tid)
+    publish_schedule(tid)
+
+    return nxt
 
 
 def champion(tid: int) -> int | None:
@@ -625,6 +861,7 @@ def picture_data(tid: int):
         players=len(lineup),
         rounds=rounds,
         champion=champion(tid),
+        best_of=best_of(tid),
     )
     rows = [
         image.MatchData(

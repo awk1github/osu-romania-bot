@@ -457,6 +457,41 @@ CREATE TABLE IF NOT EXISTS minicup_posts (
     PRIMARY KEY (tournament_id, kind)
 );
 
+-- Settings of a Mini Cup: the length of every match (best of N maps).
+CREATE TABLE IF NOT EXISTS minicup_settings (
+    tournament_id INTEGER PRIMARY KEY
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    best_of INTEGER NOT NULL DEFAULT 7
+);
+
+-- Where the bot runs the Mini Cups of a server: the channel that gets a
+-- thread per match, the channel that gets the results, and the mod role
+-- that is called when a result is disputed.
+CREATE TABLE IF NOT EXISTS minicup_config (
+    guild_id INTEGER PRIMARY KEY,
+    matches_channel_id INTEGER,
+    results_channel_id INTEGER,
+    mod_role_id INTEGER
+);
+
+-- The Discord side of a match: its thread, the first message in it, the
+-- result message (with the Dispute button) and who entered the result
+-- (NULL = staff). One row per match that has a thread or a result message.
+CREATE TABLE IF NOT EXISTS minicup_threads (
+    tournament_id INTEGER NOT NULL
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    round INTEGER NOT NULL,
+    slot INTEGER NOT NULL,
+    thread_id INTEGER,
+    start_message_id INTEGER,
+    result_channel_id INTEGER,
+    result_message_id INTEGER,
+    submitted_by INTEGER,
+    disputed_by INTEGER,
+    corrected INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (tournament_id, round, slot)
+);
+
 -- Lobbies already handled by the live feed (posted or baselined).
 CREATE TABLE IF NOT EXISTS tournament_feed_posted (
     tournament_id INTEGER NOT NULL

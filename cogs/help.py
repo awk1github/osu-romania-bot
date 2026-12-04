@@ -218,16 +218,19 @@ PAGES: dict[str, tuple[str, str, str, list[tuple[str, str]]]] = {
                 "`/minicup bracket` — A picture of the bracket with the results"
             )),
             ("Staff of a bracket / admins", (
-                "`/minicup create` — Open a Mini Cup: posts the sign-up message with a banner, the Join button, the cup's info and the players with their skill rating (date in Romania time)\n"
+                "`/minicup setup` — (admin, once) Pick the channels for match threads and results, and the mod role for disputes\n"
+                "`/minicup create` — Open a Mini Cup (date in Romania time, best of 3-15): one message with banner, Join button, info, rules and players with their skill rating\n"
+                "`/minicup bestof` — Change the match length before the first result\n"
                 "`/minicup remove` — Take a player out before the draw\n"
-                "`/minicup draw` — Close sign-up, draw random seeds and post the bracket "
-                "picture, which updates with every result "
+                "`/minicup draw` — Close sign-up, draw random seeds, put the bracket on the "
+                "cup's message and open a thread per match "
                 "(`redo` draws again while no result is entered)\n"
                 "`/minicup schedule` — Set when a round starts; shown on the "
                 "website calendar\n"
                 "`/minicup result` — Enter a match: winner, score and the "
                 "lobby link (the lobby makes the match count for the Circuit)\n"
-                "`/minicup post` — Post the cup's messages again (if one was deleted)\n"
+                "`/minicup reopen` — Take a result back (for example after a dispute)\n"
+                "`/minicup post` — Post the cup's message again (with bracket and missing threads)\n"
                 "`/minicup cancel` — Cancel a Mini Cup"
             )),
         ],
