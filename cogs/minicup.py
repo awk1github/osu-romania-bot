@@ -21,6 +21,7 @@ from cogs.tournaments import member_staff_brackets
 from utils import minicup
 from utils import tournament_import as importer
 from utils import tournament_live as live
+from utils import tournament_skill as skill
 from utils import tournaments as db
 from utils.embeds import EmbedFactory
 from utils.osu_api import OsuAPI
@@ -29,6 +30,12 @@ from views.paging import line_pages, send_pages
 load_dotenv()
 
 GUILD_ID = int(os.getenv("GUILD_ID"))
+
+GOLD = 0xF1C40F
+GREY = 0x95A5A6
+FIELD_LIMIT = 1000        # a field may hold 1024 characters
+PLAYER_FIELDS = 3         # more players are summarised ("+N more")
+BRACKET_CHARS = 5400      # a message may hold 6000 characters of embeds
 
 
 def stamp(value: str | None) -> str:
@@ -59,6 +66,267 @@ def cup_title(row) -> str:
     return f"#{row['id']} {row['name']}"
 
 
+# --------------------------------------------------
+# MESSAGES
+# --------------------------------------------------
+
+def rating_texts(osu_ids: list[int]) -> dict[int, tuple[int, str]]:
+    """osu id -> (rating, '1034* · Silver 2') for players that have one."""
+
+    found = skill.ratings()
+    out: dict[int, tuple[int, str]] = {}
+
+    for osu_id in osu_ids:
+        rating = found.get(osu_id)
+
+        if rating is not None:
+            out[osu_id] = (rating.rating, f"{skill.rating_text(rating)} · {rating.tier}")
+
+    return out
+
+
+def chunk_fields(lines: list[str]) -> tuple[list[str], int]:
+    """Cut lines into field texts; returns them and how many lines did not fit."""
+
+    fields: list[str] = []
+    current: list[str] = []
+    size = 0
+    used = 0
+
+    for line in lines:
+        if size + len(line) + 1 > FIELD_LIMIT:
+            fields.append("\n".join(current))
+            current, size = [], 0
+
+            if len(fields) == PLAYER_FIELDS:
+                return fields, len(lines) - used
+
+        current.append(line)
+        size += len(line) + 1
+        used += 1
+
+    if current:
+        fields.append("\n".join(current))
+
+    return fields, 0
+
+
+def build_signup_embed(tid: int) -> discord.Embed:
+    """The sign-up message: the cup, how to join and who is in."""
+
+    with db.connect() as conn:
+        cup = conn.execute("SELECT * FROM tournaments WHERE id = ?", (tid,)).fetchone()
+
+    lineup = minicup.players(tid)
+    texts = rating_texts([r["osu_id"] for r in lineup])
+    status = cup["status"]
+    open_ = status == "registration"
+
+    if open_:
+        intro = (
+            "A 1v1 tournament for Romanian osu! players. Everyone can play, there is "
+            "no player limit and the whole bracket is played in one day.\n\n"
+            "Press **Join** below to sign up. You need a linked account (`/link`)."
+        )
+    elif status == "cancelled":
+        intro = "This Mini Cup was cancelled."
+    elif status == "finished":
+        intro = "This Mini Cup is over. See the bracket message for the results."
+    else:
+        intro = "Sign-up is closed and the bracket is drawn. Good luck to everyone!"
+
+    embed = discord.Embed(
+        title=f"🏆 {cup['name']}",
+        description=intro,
+        color=GOLD if open_ else GREY,
+    )
+    embed.add_field(name="🗓️ Starts", value=stamp(cup["start_date"]), inline=True)
+    embed.add_field(name="👥 Players", value=str(len(lineup)), inline=True)
+    embed.add_field(
+        name="📋 Format",
+        value=(
+            "1v1, single elimination\nRandom seeds, no player limit\n"
+            "All brackets played the same day\nStreamed and hosted by an osu! bot"
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="🏅 Circuit",
+        value="Counts like every tournament, and the winner gets **+3** points on top.",
+        inline=False,
+    )
+    embed.add_field(name="🆘 Problems", value="If anything goes wrong, contact the mods.", inline=False)
+
+    if lineup:
+        seeded = any(r["sort_order"] for r in lineup)
+        ordered = sorted(
+            lineup,
+            key=lambda r: (r["sort_order"] or 10**9) if seeded
+            else (-texts[r["osu_id"]][0] if r["osu_id"] in texts else 10**6, r["osu_username"].lower()),
+        )
+        lines = []
+
+        for position, r in enumerate(ordered, start=1):
+            label = texts[r["osu_id"]][1] if r["osu_id"] in texts else "no rating yet"
+            lines.append(f"`{r['sort_order'] if seeded else position}.` **{r['osu_username']}** · {label}")
+
+        fields, hidden = chunk_fields(lines)
+
+        for index, text in enumerate(fields):
+            embed.add_field(
+                name=("🎮 Seeds and skill rating" if seeded else "🎮 Players and skill rating")
+                if index == 0 else "\u200b",
+                value=text,
+                inline=False,
+            )
+
+        if hidden:
+            embed.add_field(
+                name="\u200b", value=f"…and {hidden} more (`/minicup players`).", inline=False
+            )
+    else:
+        embed.add_field(name="🎮 Players", value="Nobody yet. Be the first!", inline=False)
+
+    embed.set_footer(
+        text=(
+            "Skill rating from stored tournament scores (* = still provisional)"
+            if open_ or lineup else "osu!Romania"
+        )
+    )
+
+    return embed
+
+
+def build_bracket_embeds(tid: int) -> list[discord.Embed]:
+    """The bracket message: what is next, then every round with its results."""
+
+    with db.connect() as conn:
+        cup = conn.execute("SELECT * FROM tournaments WHERE id = ?", (tid,)).fetchone()
+
+    who = minicup.names(tid)
+    rounds = minicup.total_rounds(tid)
+    champion = minicup.champion(tid)
+    pending = minicup.open_matches(tid)
+    lineup = len(who)
+
+    if cup["status"] == "cancelled":
+        head = "This Mini Cup was cancelled."
+    elif champion is not None:
+        head = f"🏆 **{who.get(champion, '?')}** won the Mini Cup!"
+    elif pending:
+        first = min(m["round"] for m in pending)
+        head = (
+            f"Now playing: **{minicup.stage_of(tid, first)}**. "
+            f"{len(pending)} match(es) ready to play."
+        )
+    else:
+        head = "Waiting for results."
+
+    first_embed = discord.Embed(
+        title=f"🏆 {cup['name']}: bracket and results",
+        description=head,
+        color=GOLD if champion is None and cup["status"] != "cancelled" else GREY,
+    )
+
+    if pending and champion is None:
+        shown = pending[:6]
+        text = "\n".join(
+            minicup.match_label(m, who, rounds)
+            + (f" · {stamp(m['when_utc'])}" if m["when_utc"] else "")
+            for m in shown
+        )
+
+        if len(pending) > len(shown):
+            text += f"\n…and {len(pending) - len(shown)} more"
+
+        first_embed.add_field(name="▶️ Up next", value=text[:FIELD_LIMIT], inline=False)
+
+    first_embed.set_footer(text=f"{lineup} players · {rounds} round(s) · winners in bold")
+    embeds = [first_embed]
+    budget = BRACKET_CHARS - len(head) - 300
+    page: list[str] = []
+    size = 0
+    skipped = 0
+
+    for line in minicup.bracket_lines(tid):
+        if len(embeds) >= 6 and size + len(line) > 3800:
+            skipped += 1
+            continue
+
+        if size + len(line) + 1 > 3800 or budget - (size + len(line)) < 0:
+            if budget - size < 400:
+                skipped += 1
+                continue
+
+            embeds.append(discord.Embed(description="\n".join(page), color=GOLD))
+            budget -= size
+            page, size = [], 0
+
+        page.append(line)
+        size += len(line) + 1
+
+    if page:
+        embeds.append(discord.Embed(description="\n".join(page), color=GOLD))
+
+    if skipped:
+        embeds[-1].set_footer(text=f"{skipped} more line(s): use /minicup bracket for everything")
+
+    return embeds
+
+
+class JoinButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"minicup:join:(?P<id>[0-9]+)",
+):
+    def __init__(self, tid: int) -> None:
+        self.tid = tid
+        super().__init__(
+            discord.ui.Button(
+                label="Join",
+                emoji="✅",
+                style=discord.ButtonStyle.success,
+                custom_id=f"minicup:join:{tid}",
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.client.get_cog("Minicup").do_join(interaction, self.tid)
+
+
+class LeaveButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"minicup:leave:(?P<id>[0-9]+)",
+):
+    def __init__(self, tid: int) -> None:
+        self.tid = tid
+        super().__init__(
+            discord.ui.Button(
+                label="Leave",
+                style=discord.ButtonStyle.secondary,
+                custom_id=f"minicup:leave:{tid}",
+            )
+        )
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.client.get_cog("Minicup").do_leave(interaction, self.tid)
+
+
+def signup_view(tid: int) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    view.add_item(JoinButton(tid))
+    view.add_item(LeaveButton(tid))
+
+    return view
+
+
 class Minicup(commands.Cog):
     group = app_commands.Group(
         name="minicup",
@@ -68,6 +336,150 @@ class Minicup(commands.Cog):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+
+    async def cog_load(self) -> None:
+        # The buttons keep working after a restart: the custom_id says which cup.
+        self.bot.add_dynamic_items(JoinButton, LeaveButton)
+
+    # ---------------- messages ----------------
+
+    async def fetch_post(self, tid: int, kind: str):
+        post = await asyncio.to_thread(minicup.get_post, tid, kind)
+
+        if post is None:
+            return None
+
+        try:
+            channel = self.bot.get_channel(post["channel_id"]) or await self.bot.fetch_channel(
+                post["channel_id"]
+            )
+
+            return await channel.fetch_message(post["message_id"])
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            return None
+
+    async def refresh_signup(self, tid: int) -> None:
+        """Bring the sign-up message up to date (buttons only while open)."""
+
+        message = await self.fetch_post(tid, "signup")
+
+        if message is None:
+            return
+
+        try:
+            embed = await asyncio.to_thread(build_signup_embed, tid)
+            cup = await asyncio.to_thread(
+                lambda: minicup.get_cup(tid, message.guild.id if message.guild else GUILD_ID)
+            )
+            open_ = cup is not None and cup["status"] == "registration"
+            await message.edit(embed=embed, view=signup_view(tid) if open_ else None)
+        except discord.HTTPException:
+            pass
+
+    async def refresh_bracket(self, tid: int, fallback=None) -> None:
+        """Edit the bracket message, or post it (in `fallback`) if it is missing."""
+
+        embeds = await asyncio.to_thread(build_bracket_embeds, tid)
+        message = await self.fetch_post(tid, "bracket")
+
+        try:
+            if message is not None:
+                await message.edit(embeds=embeds)
+            elif fallback is not None:
+                sent = await fallback.send(embeds=embeds)
+                await asyncio.to_thread(minicup.set_post, tid, "bracket", sent.channel.id, sent.id)
+        except discord.HTTPException:
+            pass
+
+    async def post_bracket(self, tid: int, fallback) -> None:
+        """A new bracket message next to the sign-up message (the old one is removed)."""
+
+        old = await self.fetch_post(tid, "bracket")
+
+        if old is not None:
+            try:
+                await old.delete()
+            except discord.HTTPException:
+                pass
+
+        await asyncio.to_thread(minicup.delete_post, tid, "bracket")
+        signup = await self.fetch_post(tid, "signup")
+        channel = signup.channel if signup is not None else fallback
+        embeds = await asyncio.to_thread(build_bracket_embeds, tid)
+        sent = await channel.send(embeds=embeds)
+        await asyncio.to_thread(minicup.set_post, tid, "bracket", sent.channel.id, sent.id)
+
+    # ---------------- sign-up (commands and buttons) ----------------
+
+    async def do_join(self, interaction: discord.Interaction, cup: int) -> None:
+        row = await self.find_cup(interaction, cup)
+
+        if row is None:
+            return
+
+        if row["status"] != "registration":
+            await reply(
+                interaction,
+                EmbedFactory.error("Registration Closed", "This Mini Cup is not open for sign-up."),
+            )
+            return
+
+        account = await asyncio.to_thread(lambda: _account(interaction.user.id))
+
+        if account is None:
+            await reply(
+                interaction,
+                EmbedFactory.error(
+                    "Link Your Account",
+                    "Use `/link` to verify your osu! account first, then press Join again.",
+                ),
+            )
+            return
+
+        added = await asyncio.to_thread(
+            minicup.register, cup, account["osu_id"], account["osu_username"]
+        )
+        count = len(await asyncio.to_thread(minicup.players, cup))
+        await reply(
+            interaction,
+            EmbedFactory.success(
+                "You Are In" if added else "Already Signed Up",
+                f"**{account['osu_username']}** is signed up for **{row['name']}**. "
+                f"{count} player(s) so far.",
+            ),
+        )
+
+        if added:
+            await self.refresh_signup(cup)
+
+    async def do_leave(self, interaction: discord.Interaction, cup: int) -> None:
+        row = await self.find_cup(interaction, cup)
+
+        if row is None:
+            return
+
+        if row["status"] != "registration":
+            await reply(
+                interaction,
+                EmbedFactory.error(
+                    "Too Late", "The bracket is drawn. Ask the staff if you cannot play."
+                ),
+            )
+            return
+
+        account = await asyncio.to_thread(lambda: _account(interaction.user.id))
+        removed = bool(account) and await asyncio.to_thread(
+            minicup.unregister, cup, account["osu_id"]
+        )
+        await reply(
+            interaction,
+            EmbedFactory.success("Removed", "You are no longer signed up.")
+            if removed
+            else EmbedFactory.error("Not Signed Up", "You were not signed up for this Mini Cup."),
+        )
+
+        if removed:
+            await self.refresh_signup(cup)
 
     # ---------------- helpers ----------------
 
@@ -150,42 +562,7 @@ class Minicup(commands.Cog):
     @group.command(name="join", description="Sign up for a Mini Cup (needs /link).")
     @app_commands.describe(cup="The Mini Cup.")
     async def join(self, interaction: discord.Interaction, cup: int) -> None:
-        row = await self.find_cup(interaction, cup)
-
-        if row is None:
-            return
-
-        if row["status"] != "registration":
-            await reply(
-                interaction,
-                EmbedFactory.error("Registration Closed", "This Mini Cup is not open for sign-up."),
-            )
-            return
-
-        account = await asyncio.to_thread(
-            lambda: _account(interaction.user.id)
-        )
-
-        if account is None:
-            await reply(
-                interaction,
-                EmbedFactory.error(
-                    "Link Your Account",
-                    "Use `/link` to verify your osu! account first, then sign up again.",
-                ),
-            )
-            return
-
-        added = await asyncio.to_thread(minicup.register, cup, account["osu_id"], account["osu_username"])
-        count = len(await asyncio.to_thread(minicup.players, cup))
-        await reply(
-            interaction,
-            EmbedFactory.success(
-                "You Are In" if added else "Already Signed Up",
-                f"**{account['osu_username']}** is signed up for **{row['name']}**. "
-                f"{count} player(s) so far.",
-            ),
-        )
+        await self.do_join(interaction, cup)
 
     @join.autocomplete("cup")
     async def _join_ac(self, interaction, current):
@@ -194,30 +571,7 @@ class Minicup(commands.Cog):
     @group.command(name="leave", description="Take yourself out of a Mini Cup.")
     @app_commands.describe(cup="The Mini Cup.")
     async def leave(self, interaction: discord.Interaction, cup: int) -> None:
-        row = await self.find_cup(interaction, cup)
-
-        if row is None:
-            return
-
-        if row["status"] != "registration":
-            await reply(
-                interaction,
-                EmbedFactory.error(
-                    "Too Late", "The bracket is drawn. Ask the staff if you cannot play."
-                ),
-            )
-            return
-
-        account = await asyncio.to_thread(lambda: _account(interaction.user.id))
-        removed = bool(account) and await asyncio.to_thread(
-            minicup.unregister, cup, account["osu_id"]
-        )
-        await reply(
-            interaction,
-            EmbedFactory.success("Removed", "You are no longer signed up.")
-            if removed
-            else EmbedFactory.error("Not Signed Up", "You were not signed up for this Mini Cup."),
-        )
+        await self.do_leave(interaction, cup)
 
     @leave.autocomplete("cup")
     async def _leave_ac(self, interaction, current):
@@ -321,16 +675,11 @@ class Minicup(commands.Cog):
         tid = await asyncio.to_thread(
             minicup.create_cup, interaction.guild_id, title[:80], start, interaction.user.id
         )
-        await interaction.response.send_message(
-            embed=EmbedFactory.success(
-                f"{title} is open",
-                f"**Starts:** {stamp(start.isoformat())}\n"
-                "**Format:** 1v1, all brackets played the same day, random seeds, "
-                "no player limit. Matches are streamed.\n\n"
-                f"Sign up with `/minicup join` (pick **#{tid} {title}**). "
-                "You need a linked account (`/link`).",
-            )
-        )
+        # Building the message reads the skill ratings, which can take a moment.
+        await interaction.response.defer()
+        embed = await asyncio.to_thread(build_signup_embed, tid)
+        message = await interaction.followup.send(embed=embed, view=signup_view(tid), wait=True)
+        await asyncio.to_thread(minicup.set_post, tid, "signup", message.channel.id, message.id)
 
     @group.command(name="remove", description="Take a player out before the draw (staff).")
     @app_commands.describe(cup="The Mini Cup.", member="The Discord member.")
@@ -365,6 +714,9 @@ class Minicup(commands.Cog):
             else EmbedFactory.error("Not Signed Up", "That member is not in this Mini Cup."),
         )
 
+        if removed:
+            await self.refresh_signup(cup)
+
     @remove.autocomplete("cup")
     async def _remove_ac(self, interaction, current):
         return await self.cup_autocomplete(interaction, current)
@@ -386,6 +738,8 @@ class Minicup(commands.Cog):
             await reply(interaction, EmbedFactory.error("Closed", "This Mini Cup is over."))
             return
 
+        await interaction.response.defer(ephemeral=True)
+
         try:
             count = await asyncio.to_thread(
                 minicup.redraw if redo else minicup.draw, cup
@@ -394,19 +748,21 @@ class Minicup(commands.Cog):
             await reply(interaction, EmbedFactory.error("Cannot Draw", str(error)))
             return
 
+        await self.refresh_signup(cup)
+        await self.post_bracket(cup, interaction.channel)
+        post = await asyncio.to_thread(minicup.get_post, cup, "bracket")
         rounds = await asyncio.to_thread(minicup.total_rounds, cup)
-        lines = await asyncio.to_thread(minicup.bracket_lines, cup)
-        await send_pages(
+        link = (
+            f"\n[Open the bracket](https://discord.com/channels/{interaction.guild_id}/"
+            f"{post['channel_id']}/{post['message_id']})"
+            if post else ""
+        )
+        await reply(
             interaction,
-            line_pages(
-                lines,
-                lambda text, page, pages: EmbedFactory.success(
-                    f"{row['name']}: bracket drawn",
-                    (f"{count} players, {rounds} round(s), random seeds.\n\n" if page == 1 else "")
-                    + text
-                    + (f"\n\nPage {page}/{pages}" if pages > 1 else ""),
-                ),
-                per_page=25,
+            EmbedFactory.success(
+                "Bracket Drawn",
+                f"{count} players, {rounds} round(s), random seeds. The bracket message is posted "
+                f"and updates with every result.{link}",
             ),
         )
 
@@ -448,6 +804,7 @@ class Minicup(commands.Cog):
             return
 
         await asyncio.to_thread(minicup.set_round_time, cup, round, when)
+        await self.refresh_bracket(cup, interaction.channel)
         stage = await asyncio.to_thread(minicup.stage_of, cup, round)
         await reply(
             interaction,
@@ -536,6 +893,11 @@ class Minicup(commands.Cog):
             )
 
         champion = await asyncio.to_thread(minicup.champion, cup)
+        await self.refresh_bracket(cup, interaction.channel)
+
+        if champion is not None:
+            await self.refresh_signup(cup)
+
         text = (
             f"**{who.get(winner_id, winner_id)}** won {stage} #{slot}"
             + (f" ({score_a}-{score_b})" if score_a is not None else "")
@@ -651,6 +1013,11 @@ class Minicup(commands.Cog):
                 conn.commit()
 
         await asyncio.to_thread(work)
+        await self.refresh_signup(cup)
+
+        if await asyncio.to_thread(minicup.has_bracket, cup):
+            await self.refresh_bracket(cup)
+
         await reply(
             interaction,
             EmbedFactory.success("Cancelled", f"**{row['name']}** is cancelled and gone from the calendar."),

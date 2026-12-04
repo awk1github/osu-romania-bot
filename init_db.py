@@ -446,6 +446,17 @@ CREATE TABLE IF NOT EXISTS minicup_matches (
     PRIMARY KEY (tournament_id, round, slot)
 );
 
+-- The Discord messages of a Mini Cup: the sign-up message (kind 'signup',
+-- with the Join button) and the bracket message (kind 'bracket').
+CREATE TABLE IF NOT EXISTS minicup_posts (
+    tournament_id INTEGER NOT NULL
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    channel_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    PRIMARY KEY (tournament_id, kind)
+);
+
 -- Lobbies already handled by the live feed (posted or baselined).
 CREATE TABLE IF NOT EXISTS tournament_feed_posted (
     tournament_id INTEGER NOT NULL

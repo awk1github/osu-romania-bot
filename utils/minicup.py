@@ -212,6 +212,37 @@ def unregister(tid: int, osu_id: int) -> bool:
 
 
 # --------------------------------------------------
+# DISCORD MESSAGES
+# --------------------------------------------------
+
+def set_post(tid: int, kind: str, channel_id: int, message_id: int) -> None:
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO minicup_posts (tournament_id, kind, channel_id, message_id)"
+            " VALUES (?, ?, ?, ?) ON CONFLICT (tournament_id, kind)"
+            " DO UPDATE SET channel_id = excluded.channel_id, message_id = excluded.message_id",
+            (tid, kind, channel_id, message_id),
+        )
+        conn.commit()
+
+
+def get_post(tid: int, kind: str) -> sqlite3.Row | None:
+    with db.connect() as conn:
+        return conn.execute(
+            "SELECT * FROM minicup_posts WHERE tournament_id = ? AND kind = ?",
+            (tid, kind),
+        ).fetchone()
+
+
+def delete_post(tid: int, kind: str) -> None:
+    with db.connect() as conn:
+        conn.execute(
+            "DELETE FROM minicup_posts WHERE tournament_id = ? AND kind = ?", (tid, kind)
+        )
+        conn.commit()
+
+
+# --------------------------------------------------
 # DRAW
 # --------------------------------------------------
 
