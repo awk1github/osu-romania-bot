@@ -16,6 +16,9 @@ GUILD_ID = int(os.getenv("GUILD_ID"))
 intents = discord.Intents.default()
 intents.members = True
 intents.message_content = True
+# Needed to see who is streaming (cogs/streams.py). Also turn on
+# "Presence Intent" in the Developer Portal > Bot.
+intents.presences = True
 
 
 class OsuRomania(commands.Bot):
@@ -37,6 +40,7 @@ class OsuRomania(commands.Bot):
             "cogs.tournaments",
             "cogs.circuit",
             "cogs.site_stats",
+            "cogs.streams",
             "cogs.osu.profile",
             "cogs.osu.scores",
             "cogs.osu.leaderboard",
