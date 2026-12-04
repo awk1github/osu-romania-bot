@@ -428,6 +428,24 @@ CREATE TABLE IF NOT EXISTS tournament_schedule (
     PRIMARY KEY (tournament_id, match_key)
 );
 
+-- Mini Cups run by the bot (utils/minicup.py): one row per bracket match,
+-- round 1 = the first round. Players are osu ids; NULL = not known yet
+-- (or a bye in round 1). The winner moves into the next round's row.
+CREATE TABLE IF NOT EXISTS minicup_matches (
+    tournament_id INTEGER NOT NULL
+        REFERENCES tournaments (id) ON DELETE CASCADE,
+    round INTEGER NOT NULL,
+    slot INTEGER NOT NULL,
+    player_a INTEGER,
+    player_b INTEGER,
+    winner INTEGER,
+    score_a INTEGER,
+    score_b INTEGER,
+    mp_id INTEGER,
+    when_utc TEXT,
+    PRIMARY KEY (tournament_id, round, slot)
+);
+
 -- Lobbies already handled by the live feed (posted or baselined).
 CREATE TABLE IF NOT EXISTS tournament_feed_posted (
     tournament_id INTEGER NOT NULL

@@ -30,6 +30,7 @@ PAGES: dict[str, tuple[str, str, str, list[tuple[str, str]]]] = {
                 "🏟️ Tournaments (everyone)\n"
                 "📊 Tournament stats hub\n"
                 "🏅 Tournament circuit\n"
+                "🏆 Mini Cups\n"
                 "🛠️ Tournament staff & admins\n"
                 "🔔 Automatic features\n"
                 "🛡️ Moderation\n"
@@ -200,6 +201,32 @@ PAGES: dict[str, tuple[str, str, str, list[tuple[str, str]]]] = {
                 "`/circuit lock` / `set-category` — Rank categories\n"
                 "`/circuit mappers` — Look up pool mappers\n"
                 "`/circuit export` — CSV for Google Sheets"
+            )),
+        ],
+    ),
+    "minicup": (
+        "🏆", "Mini Cups",
+        "Monthly 1v1 tournaments run by the bot: random seeds, any number "
+        "of players, the whole bracket in one day. Winning one adds +3 to "
+        "your Circuit points on top of the normal points.",
+        [
+            ("Everyone", (
+                "`/minicup list` — Mini Cups, open ones first\n"
+                "`/minicup join` — Sign up (needs `/link`)\n"
+                "`/minicup leave` — Take yourself out before the draw\n"
+                "`/minicup players` — Who is signed up, with seeds after the draw\n"
+                "`/minicup bracket` — The bracket and the results"
+            )),
+            ("Staff of a bracket / admins", (
+                "`/minicup create` — Open a Mini Cup (date in Romania time)\n"
+                "`/minicup remove` — Take a player out before the draw\n"
+                "`/minicup draw` — Close sign-up and draw random seeds "
+                "(`redo` draws again while no result is entered)\n"
+                "`/minicup schedule` — Set when a round starts; shown on the "
+                "website calendar\n"
+                "`/minicup result` — Enter a match: winner, score and the "
+                "lobby link (the lobby makes the match count for the Circuit)\n"
+                "`/minicup cancel` — Cancel a Mini Cup"
             )),
         ],
     ),
