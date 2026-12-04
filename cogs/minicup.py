@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import traceback
 from datetime import datetime, timezone
 
 import discord
@@ -73,14 +74,23 @@ def cup_title(row) -> str:
 def rating_texts(osu_ids: list[int]) -> dict[int, tuple[int, str]]:
     """osu id -> (rating, '1034* · Silver 2') for players that have one."""
 
-    found = skill.ratings()
     out: dict[int, tuple[int, str]] = {}
 
-    for osu_id in osu_ids:
-        rating = found.get(osu_id)
+    if not osu_ids:
+        return out
 
-        if rating is not None:
-            out[osu_id] = (rating.rating, f"{skill.rating_text(rating)} · {rating.tier}")
+    # The rating only decorates the message: a failure here must never
+    # stop the message from being posted.
+    try:
+        found = skill.ratings()
+
+        for osu_id in osu_ids:
+            rating = found.get(osu_id)
+
+            if rating is not None:
+                out[osu_id] = (rating.rating, f"{skill.rating_text(rating)} · {rating.tier}")
+    except Exception as error:  # noqa: BLE001
+        print(f"[minicup] could not read the skill ratings: {error!r}")
 
     return out
 
@@ -274,6 +284,25 @@ def build_bracket_embeds(tid: int) -> list[discord.Embed]:
     return embeds
 
 
+async def report_error(interaction: discord.Interaction, error: BaseException) -> None:
+    """Log the real error and tell the person something went wrong."""
+
+    real = getattr(error, "original", None) or error
+    traceback.print_exception(type(real), real, real.__traceback__)
+    embed = EmbedFactory.error(
+        "Something Went Wrong",
+        f"`{type(real).__name__}`. The staff can see the details in the bot's log.",
+    )
+
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(embed=embed, ephemeral=True)
+        else:
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+    except discord.HTTPException:
+        pass
+
+
 class JoinButton(
     discord.ui.DynamicItem[discord.ui.Button],
     template=r"minicup:join:(?P<id>[0-9]+)",
@@ -295,6 +324,9 @@ class JoinButton(
 
     async def callback(self, interaction: discord.Interaction) -> None:
         await interaction.client.get_cog("Minicup").do_join(interaction, self.tid)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        await report_error(interaction, error)
 
 
 class LeaveButton(
@@ -318,6 +350,9 @@ class LeaveButton(
     async def callback(self, interaction: discord.Interaction) -> None:
         await interaction.client.get_cog("Minicup").do_leave(interaction, self.tid)
 
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        await report_error(interaction, error)
+
 
 def signup_view(tid: int) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
@@ -340,6 +375,13 @@ class Minicup(commands.Cog):
     async def cog_load(self) -> None:
         # The buttons keep working after a restart: the custom_id says which cup.
         self.bot.add_dynamic_items(JoinButton, LeaveButton)
+
+    async def cog_app_command_error(
+        self, interaction: discord.Interaction, error: app_commands.AppCommandError
+    ) -> None:
+        # Without this a failure after the command was acknowledged leaves
+        # Discord showing "thinking…" forever.
+        await report_error(interaction, error)
 
     # ---------------- messages ----------------
 
@@ -675,11 +717,51 @@ class Minicup(commands.Cog):
         tid = await asyncio.to_thread(
             minicup.create_cup, interaction.guild_id, title[:80], start, interaction.user.id
         )
-        # Building the message reads the skill ratings, which can take a moment.
         await interaction.response.defer()
         embed = await asyncio.to_thread(build_signup_embed, tid)
         message = await interaction.followup.send(embed=embed, view=signup_view(tid), wait=True)
         await asyncio.to_thread(minicup.set_post, tid, "signup", message.channel.id, message.id)
+
+    @group.command(
+        name="post",
+        description="Post the sign-up (and bracket) message of a Mini Cup again (staff).",
+    )
+    @app_commands.describe(cup="The Mini Cup.")
+    async def post(self, interaction: discord.Interaction, cup: int) -> None:
+        if not await self.staff_only(interaction):
+            return
+
+        row = await self.find_cup(interaction, cup)
+
+        if row is None:
+            return
+
+        await interaction.response.defer(ephemeral=True)
+
+        for kind in ("signup", "bracket"):
+            old = await self.fetch_post(cup, kind)
+
+            if old is not None:
+                try:
+                    await old.delete()
+                except discord.HTTPException:
+                    pass
+
+        embed = await asyncio.to_thread(build_signup_embed, cup)
+        open_ = row["status"] == "registration"
+        sent = await interaction.channel.send(
+            embed=embed, view=signup_view(cup) if open_ else None
+        )
+        await asyncio.to_thread(minicup.set_post, cup, "signup", sent.channel.id, sent.id)
+
+        if await asyncio.to_thread(minicup.has_bracket, cup):
+            await self.post_bracket(cup, interaction.channel)
+
+        await reply(interaction, EmbedFactory.success("Posted", "The message is in this channel."))
+
+    @post.autocomplete("cup")
+    async def _post_ac(self, interaction, current):
+        return await self.cup_autocomplete(interaction, current)
 
     @group.command(name="remove", description="Take a player out before the draw (staff).")
     @app_commands.describe(cup="The Mini Cup.", member="The Discord member.")

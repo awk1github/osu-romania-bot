@@ -227,6 +227,7 @@ PAGES: dict[str, tuple[str, str, str, list[tuple[str, str]]]] = {
                 "website calendar\n"
                 "`/minicup result` — Enter a match: winner, score and the "
                 "lobby link (the lobby makes the match count for the Circuit)\n"
+                "`/minicup post` — Post the cup's messages again (if one was deleted)\n"
                 "`/minicup cancel` — Cancel a Mini Cup"
             )),
         ],

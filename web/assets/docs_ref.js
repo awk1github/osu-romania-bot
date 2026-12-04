@@ -70,6 +70,7 @@ const REF = {
       ["/minicup draw", "Close sign-up and draw random seeds and the bracket, with byes when the number of players is not a power of two. The bot posts a new message with the bracket, which updates with every result. The redo option draws again while no result is entered. (Staff of a bracket and admins)"],
       ["/minicup schedule", "Set the start time of a round; it appears on the website calendar. (Staff of a bracket and admins)"],
       ["/minicup result", "Enter the winner of a match, the score and the multiplayer lobby link. The lobby is what makes the match count for the Circuit; the winner moves on in the bracket. (Staff of a bracket and admins)"],
+      ["/minicup post", "Post the sign-up and bracket messages of a Mini Cup again, for example if one was deleted. (Staff of a bracket and admins)"],
       ["/minicup cancel", "Cancel a Mini Cup. (Staff of a bracket and admins)"],
     ] },
     { id: "ref-staff", title: "Tournament staff and admins", intro: "For the staff of a bracket and for administrators. Some commands need Administrator.", rows: [
@@ -190,6 +191,7 @@ const REF = {
       ["/minicup draw", "Închide înscrierile și trage la sorți seed-urile și bracketul, cu bye-uri când numărul de jucători nu e putere a lui doi. Botul postează un mesaj nou cu bracketul, care se actualizează la fiecare rezultat. Opțiunea redo trage din nou cât timp nu e introdus niciun rezultat. (Staff-ul unui bracket și adminii)"],
       ["/minicup schedule", "Setează ora de start a unei runde; apare în calendarul site-ului. (Staff-ul unui bracket și adminii)"],
       ["/minicup result", "Introdu câștigătorul unui meci, scorul și linkul lobby-ului multiplayer. Lobby-ul face ca meciul să conteze pentru Circuit; câștigătorul avansează în bracket. (Staff-ul unui bracket și adminii)"],
+      ["/minicup post", "Postează din nou mesajele de înscriere și de bracket ale unui Mini Cup, de exemplu dacă unul a fost șters. (Staff-ul unui bracket și adminii)"],
       ["/minicup cancel", "Anulează un Mini Cup. (Staff-ul unui bracket și adminii)"],
     ] },
     { id: "ref-staff", title: "Staff de turnee și admini", intro: "Pentru staff-ul unui bracket și pentru administratori. Unele comenzi cer Administrator.", rows: [
