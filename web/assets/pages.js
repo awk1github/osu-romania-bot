@@ -335,7 +335,7 @@ async function rulesPage() {
       [R.sweep[0], `+${p.clean_sweep}`, desc(R.sweep)], [R.top[0], `+${p.top_score}`, desc(R.top)],
       [R.seed[0], p.seed.map(([n, v]) => T.top_n(n, v)).join(", "), desc(R.seed)],
     ]),
-    ...(p.minicup ? [group(PT[LANG].g_mini, [[R.minicup[0], `+${p.minicup.match_win} ${PT[LANG].mini_per_match} · +${p.minicup.winner} ${PT[LANG].mini_per_cup}`, desc(R.minicup)]])] : []),
+    ...(p.minicup ? [group(PT[LANG].g_mini, [[R.minicup[0], `${w.winner} +${p.minicup.round.winner}, ${w.final} +${p.minicup.round.final}, ${w.semifinal} +${p.minicup.round.semifinal}, ${w.quarterfinal} +${p.minicup.round.quarterfinal} · +${p.minicup.match_win} ${PT[LANG].mini_per_match}`, desc(R.minicup)]])] : []),
     group(PT[LANG].g_staff, [[R.staff[0], `${fmt(p.role)} ${T.per_role}`, desc(R.staff)], [R.mapper[0], `+${p.mapper}`, desc(R.mapper)], [R.host[0], `+${p.host}`, desc(R.host)]]),
   ];
   const sec = (id, titlePath, ...kids) => h("section", { class: "art-sec", id }, tx(titlePath, "h2"), kids.flat());
@@ -865,7 +865,7 @@ function pointsTable(p) {
       [L.sweep(p.clean_sweep_min_maps), v(p.clean_sweep)], [L.top_score, v(p.top_score)],
       [L.seed(p.seed_min_players), p.seed.map(([n, pts]) => `${L.seed_row(n)} ${v(pts)}`).join(" · ")],
     ]],
-    ...(p.minicup ? [[L.g_mini, [[L.mini_match, v(p.minicup.match_win)], [L.mini_winner, v(p.minicup.winner)]]]] : []),
+    ...(p.minicup ? [[L.g_mini, [[L.winner, v(p.minicup.round.winner)], [L.final, v(p.minicup.round.final)], [L.semifinal, v(p.minicup.round.semifinal)], [L.quarterfinal, v(p.minicup.round.quarterfinal)], [L.mini_match, v(p.minicup.match_win)]]]] : []),
     [L.g_staff, [[L.role, v(p.role)], [L.role_more, "×" + p.role_decay], [L.mapper, v(p.mapper)], [L.host, v(p.host)]]],
   ];
   return h("div", { class: "panel scroll" }, h("table", { class: "points" },

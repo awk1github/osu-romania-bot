@@ -274,7 +274,7 @@ const CIRCUIT = {
 const PT = {
   en: {
     head: ["What", "Points"],
-    g_play: "Taking part", g_place: "Placement (only the furthest round counts)", g_perf: "Performance", g_mini: "Mini Cups (extra)", mini_match: "Every match won in a Mini Cup", mini_winner: "Winning a Mini Cup", mini_per_match: "per match won", mini_per_cup: "for the cup", g_staff: "Behind the scenes",
+    g_play: "Taking part", g_place: "Placement (only the furthest round counts)", g_perf: "Performance", g_mini: "Mini Cups (instead of the placement points above)", mini_match: "Every match won in a Mini Cup (extra)", mini_per_match: "per match won", g_staff: "Behind the scenes",
     played: "Played a match of the main stages (qualifier lobbies alone do not count)",
     qualified: "Qualified for the main stage", qual: "(over half advance / 25–50% / under 25%; nothing if everyone advances)",
     first: "First tournament ever", format: "New format, once each: 1v1, 2v2, 3v3, 4v4+", month: "Each month with at least one tournament played", milestone: (m) => `Milestones: ${m}`, tournaments: "tournaments",
@@ -286,7 +286,7 @@ const PT = {
   },
   ro: {
     head: ["Ce", "Puncte"],
-    g_play: "Participare", g_place: "Clasare (contează doar cea mai îndepărtată rundă)", g_perf: "Performanță", g_mini: "Mini Cup-uri (în plus)", mini_match: "Fiecare meci câștigat într-un Mini Cup", mini_winner: "Câștigarea unui Mini Cup", mini_per_match: "per meci câștigat", mini_per_cup: "pentru cupă", g_staff: "În spatele scenei",
+    g_play: "Participare", g_place: "Clasare (contează doar cea mai îndepărtată rundă)", g_perf: "Performanță", g_mini: "Mini Cup-uri (în locul punctelor de clasare de mai sus)", mini_match: "Fiecare meci câștigat într-un Mini Cup (în plus)", mini_per_match: "per meci câștigat", g_staff: "În spatele scenei",
     played: "Ai jucat un meci din fazele principale (lobby-urile de calificare singure nu contează)",
     qualified: "Calificare în faza principală", qual: "(avansează peste jumătate / 25–50% / sub 25%; nimic dacă avansează toți)",
     first: "Primul turneu din viață", format: "Format nou, o dată fiecare: 1v1, 2v2, 3v3, 4v4+", month: "Fiecare lună cu cel puțin un turneu jucat", milestone: (m) => `Borne: ${m}`, tournaments: "turnee",
@@ -366,7 +366,7 @@ Object.assign(CIRCUIT.en, {
       "It happens every month.",
     ],
     points_h: "Circuit points",
-    points: "Mini Cups award extra points to the Circuit, on top of everything a normal tournament gives. Every match you win is worth +2 points and winning the whole cup is worth +5 more. It is more than usual because every match is a head-to-head against another Romanian.",
+    points: "Mini Cups award more points than normal tournaments, because every match is a head-to-head against another Romanian. Winning the cup gives +10, reaching the final +7, the semifinals +5 and the quarterfinals +3, and every match you win adds +1 on top of that.",
     stream_h: "Streams and hosting",
     stream: "Matches are streamed and hosted automatically by an osu! bot, so the lobbies start on time and you only have to show up and play.",
     help_h: "If something goes wrong",
@@ -390,7 +390,7 @@ Object.assign(CIRCUIT.ro, {
       "Are loc în fiecare lună.",
     ],
     points_h: "Puncte în Circuit",
-    points: "Mini Cup-urile oferă puncte în plus în Circuit, peste tot ce oferă un turneu obișnuit. Fiecare meci câștigat valorează +2 puncte, iar câștigarea întregii cupe aduce încă +5. E mai mult decât de obicei, pentru că fiecare meci este față în față cu un alt român.",
+    points: "Mini Cup-urile oferă mai multe puncte decât turneele obișnuite, pentru că fiecare meci este față în față cu un alt român. Câștigarea cupei aduce +10, finala +7, semifinalele +5 și sferturile +3, iar fiecare meci câștigat adaugă +1 în plus.",
     stream_h: "Stream și găzduire",
     stream: "Meciurile sunt transmise și găzduite automat de un bot osu!, deci lobby-urile încep la timp și tu doar vii și joci.",
     help_h: "Dacă apare o problemă",
