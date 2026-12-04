@@ -588,6 +588,97 @@ def publish_schedule(tid: int) -> None:
 
 
 # --------------------------------------------------
+# PICTURES
+# --------------------------------------------------
+
+def _when_text(value: str | None) -> str:
+    """'10 Jan 2030 · 18:00' in Romania time."""
+
+    if not value:
+        return "Date to be announced"
+
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return "Date to be announced"
+
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+
+    return moment.astimezone(db.LOCAL_TIMEZONE).strftime("%d %b %Y  ·  %H:%M")
+
+
+def picture_data(tid: int):
+    """What the pictures need: (CupData, matches, names, seeds)."""
+
+    from utils import minicup_image as image
+
+    with db.connect() as conn:
+        cup = conn.execute("SELECT * FROM tournaments WHERE id = ?", (tid,)).fetchone()
+
+    lineup = players(tid)
+    rounds = total_rounds(tid)
+    data = image.CupData(
+        name=cup["name"],
+        when_text=_when_text(cup["start_date"]),
+        status=cup["status"],
+        players=len(lineup),
+        rounds=rounds,
+        champion=champion(tid),
+    )
+    rows = [
+        image.MatchData(
+            round=m["round"], slot=m["slot"], a=m["player_a"], b=m["player_b"],
+            winner=m["winner"], score_a=m["score_a"], score_b=m["score_b"],
+        )
+        for m in matches(tid)
+    ]
+    seeds = {r["osu_id"]: r["sort_order"] for r in lineup if r["sort_order"]}
+
+    return data, rows, {r["osu_id"]: r["osu_username"] for r in lineup}, seeds
+
+
+def podium(tid: int) -> tuple[int | None, int | None, list[int]]:
+    """(winner, runner-up, semifinal losers) once the final is decided."""
+
+    rounds = total_rounds(tid)
+    ms = matches(tid)
+    final = next((m for m in ms if m["round"] == rounds), None)
+
+    if final is None or final["winner"] is None:
+        return None, None, []
+
+    second = final["player_b"] if final["winner"] == final["player_a"] else final["player_a"]
+    thirds: list[int] = []
+
+    if rounds >= 2:
+        for m in ms:
+            if m["round"] == rounds - 1 and m["winner"] is not None:
+                loser = m["player_b"] if m["winner"] == m["player_a"] else m["player_a"]
+
+                if loser is not None:
+                    thirds.append(loser)
+
+    return final["winner"], second, thirds
+
+
+def banner_png(tid: int) -> bytes:
+    from utils import minicup_image as image
+
+    data, _, _, _ = picture_data(tid)
+
+    return image.render_banner(data)
+
+
+def bracket_png(tid: int) -> bytes:
+    from utils import minicup_image as image
+
+    data, rows, who, seeds = picture_data(tid)
+
+    return image.render_bracket(data, rows, who, seeds)
+
+
+# --------------------------------------------------
 # TEXT
 # --------------------------------------------------
 

@@ -215,13 +215,13 @@ PAGES: dict[str, tuple[str, str, str, list[tuple[str, str]]]] = {
                 "`/minicup join` — Sign up (or press **Join** on the cup's message; needs `/link`)\n"
                 "`/minicup leave` — Take yourself out before the draw\n"
                 "`/minicup players` — Who is signed up, with seeds after the draw\n"
-                "`/minicup bracket` — The bracket and the results"
+                "`/minicup bracket` — A picture of the bracket with the results"
             )),
             ("Staff of a bracket / admins", (
-                "`/minicup create` — Open a Mini Cup: posts the sign-up message with the Join button, the cup's info and the players with their skill rating (date in Romania time)\n"
+                "`/minicup create` — Open a Mini Cup: posts the sign-up message with a banner, the Join button, the cup's info and the players with their skill rating (date in Romania time)\n"
                 "`/minicup remove` — Take a player out before the draw\n"
                 "`/minicup draw` — Close sign-up, draw random seeds and post the bracket "
-                "message, which updates with every result "
+                "picture, which updates with every result "
                 "(`redo` draws again while no result is entered)\n"
                 "`/minicup schedule` — Set when a round starts; shown on the "
                 "website calendar\n"

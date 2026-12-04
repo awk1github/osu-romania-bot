@@ -9,6 +9,7 @@ The Circuit points follow from the stored cup (see utils/minicup.py).
 from __future__ import annotations
 
 import asyncio
+import io
 import os
 import traceback
 from datetime import datetime, timezone
@@ -121,7 +122,7 @@ def chunk_fields(lines: list[str]) -> tuple[list[str], int]:
     return fields, 0
 
 
-def build_signup_embed(tid: int) -> discord.Embed:
+def build_signup_embed(tid: int, with_image: bool = False) -> discord.Embed:
     """The sign-up message: the cup, how to join and who is in."""
 
     with db.connect() as conn:
@@ -150,6 +151,9 @@ def build_signup_embed(tid: int) -> discord.Embed:
         description=intro,
         color=GOLD if open_ else GREY,
     )
+    if with_image:
+        embed.set_image(url="attachment://minicup.png")
+
     embed.add_field(name="🗓️ Starts", value=stamp(cup["start_date"]), inline=True)
     embed.add_field(name="👥 Players", value=str(len(lineup)), inline=True)
     embed.add_field(
@@ -207,7 +211,67 @@ def build_signup_embed(tid: int) -> discord.Embed:
     return embed
 
 
-def build_bracket_embeds(tid: int) -> list[discord.Embed]:
+def make_png(builder, tid: int) -> bytes | None:
+    """A picture, or None when it cannot be drawn (the text version is used then)."""
+
+    try:
+        return builder(tid)
+    except Exception as error:  # noqa: BLE001
+        print(f"[minicup] could not draw the picture: {error!r}")
+
+        return None
+
+
+def attach(png: bytes | None, name: str) -> dict:
+    """Keyword arguments that send a picture with a message."""
+
+    return {"file": discord.File(io.BytesIO(png), filename=name)} if png else {}
+
+
+def attachments(png: bytes | None, name: str) -> list:
+    return [discord.File(io.BytesIO(png), filename=name)] if png else []
+
+
+def build_signup(tid: int) -> tuple[discord.Embed, bytes | None]:
+    """The sign-up embed with its banner picture."""
+
+    png = make_png(minicup.banner_png, tid)
+
+    return build_signup_embed(tid, with_image=png is not None), png
+
+
+def build_bracket(tid: int) -> tuple[list[discord.Embed], bytes | None]:
+    """
+    The bracket message: a picture of the whole bracket with the status,
+    what is next and, at the end, the podium. Without a picture it falls
+    back to the text version.
+    """
+
+    png = make_png(minicup.bracket_png, tid)
+
+    if png is None:
+        return build_bracket_embeds(tid), None
+
+    embed = build_bracket_embeds(tid, text_rounds=False)[0]
+    embed.set_image(url="attachment://bracket.png")
+    first, second, thirds = minicup.podium(tid)
+
+    if first is not None:
+        who = minicup.names(tid)
+        lines = [f"🥇 **{who.get(first, '?')}**"]
+
+        if second is not None:
+            lines.append(f"🥈 {who.get(second, '?')}")
+
+        if thirds:
+            lines.append("🥉 " + ", ".join(who.get(p, "?") for p in thirds))
+
+        embed.add_field(name="🏆 Podium", value="\n".join(lines), inline=False)
+
+    return [embed], png
+
+
+def build_bracket_embeds(tid: int, text_rounds: bool = True) -> list[discord.Embed]:
     """The bracket message: what is next, then every round with its results."""
 
     with db.connect() as conn:
@@ -253,6 +317,10 @@ def build_bracket_embeds(tid: int) -> list[discord.Embed]:
 
     first_embed.set_footer(text=f"{lineup} players · {rounds} round(s) · winners in bold")
     embeds = [first_embed]
+
+    if not text_rounds:
+        return embeds
+
     budget = BRACKET_CHARS - len(head) - 300
     page: list[str] = []
     size = 0
@@ -358,6 +426,15 @@ def signup_view(tid: int) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
     view.add_item(JoinButton(tid))
     view.add_item(LeaveButton(tid))
+    site = (os.getenv("WEB_PUBLIC_URL") or "").strip().rstrip("/")
+
+    if site.startswith("https://"):
+        view.add_item(
+            discord.ui.Button(label="Mini Cup page", style=discord.ButtonStyle.link, url=f"{site}/minicups.html")
+        )
+        view.add_item(
+            discord.ui.Button(label="Calendar", style=discord.ButtonStyle.link, url=f"{site}/calendar.html")
+        )
 
     return view
 
@@ -409,26 +486,30 @@ class Minicup(commands.Cog):
             return
 
         try:
-            embed = await asyncio.to_thread(build_signup_embed, tid)
+            embed, png = await asyncio.to_thread(build_signup, tid)
             cup = await asyncio.to_thread(
                 lambda: minicup.get_cup(tid, message.guild.id if message.guild else GUILD_ID)
             )
             open_ = cup is not None and cup["status"] == "registration"
-            await message.edit(embed=embed, view=signup_view(tid) if open_ else None)
+            await message.edit(
+                embed=embed,
+                attachments=attachments(png, "minicup.png"),
+                view=signup_view(tid) if open_ else None,
+            )
         except discord.HTTPException:
             pass
 
     async def refresh_bracket(self, tid: int, fallback=None) -> None:
         """Edit the bracket message, or post it (in `fallback`) if it is missing."""
 
-        embeds = await asyncio.to_thread(build_bracket_embeds, tid)
+        embeds, png = await asyncio.to_thread(build_bracket, tid)
         message = await self.fetch_post(tid, "bracket")
 
         try:
             if message is not None:
-                await message.edit(embeds=embeds)
+                await message.edit(embeds=embeds, attachments=attachments(png, "bracket.png"))
             elif fallback is not None:
-                sent = await fallback.send(embeds=embeds)
+                sent = await fallback.send(embeds=embeds, **attach(png, "bracket.png"))
                 await asyncio.to_thread(minicup.set_post, tid, "bracket", sent.channel.id, sent.id)
         except discord.HTTPException:
             pass
@@ -447,8 +528,8 @@ class Minicup(commands.Cog):
         await asyncio.to_thread(minicup.delete_post, tid, "bracket")
         signup = await self.fetch_post(tid, "signup")
         channel = signup.channel if signup is not None else fallback
-        embeds = await asyncio.to_thread(build_bracket_embeds, tid)
-        sent = await channel.send(embeds=embeds)
+        embeds, png = await asyncio.to_thread(build_bracket, tid)
+        sent = await channel.send(embeds=embeds, **attach(png, "bracket.png"))
         await asyncio.to_thread(minicup.set_post, tid, "bracket", sent.channel.id, sent.id)
 
     # ---------------- sign-up (commands and buttons) ----------------
@@ -674,6 +755,13 @@ class Minicup(commands.Cog):
             )
             return
 
+        await interaction.response.defer()
+        embeds, png = await asyncio.to_thread(build_bracket, cup)
+
+        if png is not None:
+            await interaction.followup.send(embeds=embeds, **attach(png, "bracket.png"))
+            return
+
         lines = await asyncio.to_thread(minicup.bracket_lines, cup)
         await send_pages(
             interaction,
@@ -718,8 +806,10 @@ class Minicup(commands.Cog):
             minicup.create_cup, interaction.guild_id, title[:80], start, interaction.user.id
         )
         await interaction.response.defer()
-        embed = await asyncio.to_thread(build_signup_embed, tid)
-        message = await interaction.followup.send(embed=embed, view=signup_view(tid), wait=True)
+        embed, png = await asyncio.to_thread(build_signup, tid)
+        message = await interaction.followup.send(
+            embed=embed, view=signup_view(tid), wait=True, **attach(png, "minicup.png")
+        )
         await asyncio.to_thread(minicup.set_post, tid, "signup", message.channel.id, message.id)
 
     @group.command(
@@ -747,10 +837,10 @@ class Minicup(commands.Cog):
                 except discord.HTTPException:
                     pass
 
-        embed = await asyncio.to_thread(build_signup_embed, cup)
+        embed, png = await asyncio.to_thread(build_signup, cup)
         open_ = row["status"] == "registration"
         sent = await interaction.channel.send(
-            embed=embed, view=signup_view(cup) if open_ else None
+            embed=embed, view=signup_view(cup) if open_ else None, **attach(png, "minicup.png")
         )
         await asyncio.to_thread(minicup.set_post, cup, "signup", sent.channel.id, sent.id)
 
